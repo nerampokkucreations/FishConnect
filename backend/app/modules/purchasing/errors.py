@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from app.core.errors import APIError, BusinessRuleViolation, Conflict, NotFound
+from app.modules.inventory.errors import StockConflict  # noqa: F401 - re-exported
 
 
 class SupplierNotFound(NotFound):
@@ -51,8 +52,3 @@ class AmountMismatch(APIError):
     status_code = 400
     code = "AMOUNT_MISMATCH"
     message = "Line amount must equal quantity times rate (within ₹1)."
-
-
-class StockConflict(Conflict):
-    code = "STOCK_CONFLICT"
-    message = "Stock changed while saving. Nothing was saved; please try again."

@@ -4,7 +4,8 @@ the server-resolved tenant; no tenant or stall ID is taken from the client.
 * ``/stall/suppliers``  read: ``suppliers.manage`` or ``purchases.manage``;
                         write: ``suppliers.manage``.
 * ``/stall/purchases``  ``purchases.manage``.
-* ``/stall/stock``      ``stock.view`` (read-only; stock changes only through postings).
+
+Stock endpoints live in ``app.modules.inventory.routes``.
 """
 
 from __future__ import annotations
@@ -13,14 +14,12 @@ from flask import Blueprint, jsonify
 
 from app.core.validation import validate_json, validate_query
 from app.modules.auth.access import current_user
-from app.modules.inventory import stock
 from app.modules.purchasing import purchases, suppliers
 from app.modules.purchasing.schemas import (
     HistorySchema,
     PurchaseBodySchema,
     PurchaseCreateSchema,
     PurchaseListSchema,
-    StockListSchema,
     SupplierListSchema,
     SupplierSchema,
     VoidSchema,
@@ -33,11 +32,9 @@ from app.modules.tenancy.access import (
 
 suppliers_bp = Blueprint("suppliers", __name__, url_prefix="/stall/suppliers")
 purchases_bp = Blueprint("purchases", __name__, url_prefix="/stall/purchases")
-stock_bp = Blueprint("stock", __name__, url_prefix="/stall/stock")
 
 SUPPLIERS = "suppliers.manage"
 PURCHASES = "purchases.manage"
-STOCK_VIEW = "stock.view"
 
 
 # ---------------------------------------------------------------- suppliers
@@ -162,19 +159,3 @@ def cancel_purchase(public_id):
 def void_purchase(public_id, body):
     payload = purchases.void_purchase(current_tenant(), current_user(), public_id, body["reason"])
     return jsonify({"purchase": payload})
-
-
-# ---------------------------------------------------------------- stock (read-only)
-
-
-@stock_bp.get("")
-@require_tenant_permission(STOCK_VIEW)
-@validate_query(StockListSchema)
-def list_stock(query):
-    return jsonify(stock.list_stock(current_tenant(), query))
-
-
-@stock_bp.get("/<product_id>")
-@require_tenant_permission(STOCK_VIEW)
-def product_stock(product_id):
-    return jsonify(stock.product_stock(current_tenant(), product_id))

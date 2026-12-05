@@ -157,9 +157,3 @@ class PurchaseListSchema(BaseSchema):
 
 class VoidSchema(BaseSchema):
     reason = Name(required=True, validate=validate.Length(min=3, max=200))
-
-
-class StockListSchema(BaseSchema):
-    in_stock = fields.Boolean(load_default=None, allow_none=True)
-    limit = fields.Integer(load_default=100, validate=validate.Range(min=1, max=200))
-    offset = fields.Integer(load_default=0, validate=validate.Range(min=0, max=10_000))

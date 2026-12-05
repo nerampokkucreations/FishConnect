@@ -7,7 +7,8 @@ Implemented so far:
 - **Authentication and authorization:** registration, login, sessions, password reset, RBAC, tenant isolation and employee permissions (section 9).
 - **Fish stall management:** stall registration, profile, address and map location, photos, opening hours, pickup and delivery, submission, super-admin review, and the public marketplace listing (section 10).
 - **Fish categories and products:** platform categories and a bilingual species master (super admin), and each stall's own products with grades, units, photos, activation and search (section 11).
-- **Suppliers, fish purchases and stock:** supplier records and history, multi-line purchases with transport and other expenses, landed cost, and stock batches created in one transaction when a purchase is completed (section 12).
+- **Suppliers and fish purchases:** supplier records and history, multi-line purchases with transport and other expenses, landed cost, and stock batches created in one transaction when a purchase is completed (section 12).
+- **Fish inventory:** stock board, batches (lots), the append-only stock ledger, manual adjustments, wastage and damage, online-order reservations, low-stock alerts and daily stock summaries, safe under concurrent use (section 13).
 
 Business modules (catalog, stock, orders, ...) are added in later phases.
 
@@ -163,8 +164,8 @@ backend/
 │       ├── stalls/            /api/v1/stall (staff) and /api/v1/stalls (public)
 │       ├── images/            image validation, storage, /api/v1/media
 │       ├── catalog/           /api/v1/admin/catalog, /api/v1/stall/products, /api/v1/catalog
-│       ├── purchasing/        /api/v1/stall/suppliers, /api/v1/stall/purchases, /api/v1/stall/stock
-│       ├── inventory/         stock batches, stock levels, the append-only stock ledger
+│       ├── purchasing/        /api/v1/stall/suppliers, /api/v1/stall/purchases
+│       ├── inventory/         /api/v1/stall/stock: batches, levels, ledger, adjustments, wastage, reservations
 │       └── platform/          audit log + notification outbox
 ├── migrations/                Alembic environment + revisions
 ├── tests/
@@ -395,7 +396,7 @@ These arrive with later modules:
 - Daily prices and the price board (M09), stock (M08), and preparation options with yields (M10). Products appear on the marketplace only once those exist.
 - Species requests from stalls (M04-F3), "featured today" (M04-F8), and the WRONG_SCRIPT override for brand names in master data.
 
-## 12. Suppliers, purchases and stock
+## 12. Suppliers and purchases
 
 ### Purchase lifecycle
 
@@ -412,12 +413,13 @@ DRAFT ─complete→ COMPLETED ─void (only if no stock was used)→ VOID
 
 ### Endpoints (`/api/v1`)
 
+Stock endpoints are in section 13.
+
 | Endpoint | Access |
 |---|---|
 | `GET /stall/suppliers?q=&supplier_type=&status=`, `GET /stall/suppliers/{id}`, `GET /stall/suppliers/{id}/history` (purchases, totals, quantities per product) | `suppliers.manage` or `purchases.manage` |
 | `POST /stall/suppliers`, `PATCH /stall/suppliers/{id}`, `POST .../{id}/deactivate`, `POST .../{id}/activate` | `suppliers.manage` |
 | `GET /stall/purchases?status=&supplier=&product=&date_from=&date_to=`, `GET /stall/purchases/{id}`, `POST /stall/purchases`, `PUT /stall/purchases/{id}` (draft), `POST .../{id}/complete`, `POST .../{id}/cancel` (draft), `POST .../{id}/void` (`reason`) | `purchases.manage` |
-| `GET /stall/stock?in_stock=`, `GET /stall/stock/{product_id}` (level, open batches in FIFO order, latest movements) | `stock.view` |
 
 ### Rules enforced
 
@@ -453,10 +455,65 @@ DRAFT ─complete→ COMPLETED ─void (only if no stock was used)→ VOID
 ### Not yet included
 
 - Supplier payments, balances and statements (M07-F5/F6), returns to suppliers (M07-F7).
-- Stock adjustments, wastage, day close, reservations and sales (consumption of batches).
 - Editing a completed purchase line before its stock is used. Today: void and re-enter.
 
-## 13. Adding a module (next phases)
+## 13. Fish inventory
+
+All quantities are **integers in the product's stock unit**: grams for weighed products (`1500` = 1.500 kg) and whole pieces for counted ones. Every response also carries a `*_display` string (`"1.500"`, `"12"`).
+
+### How stock is kept
+
+- **Batches (lots):** every arrival or stock-in creates a batch with its arrival time and unit cost. Stock goes out **FIFO** (oldest batch first), so freshness and cost stay right (M08-F11).
+- **Stock levels:** one row per product with on-hand, reserved, the online buffer and the "sold out online" switch. Online available = on-hand − reserved − buffer, never below 0 (CR-17, AC-M08-1).
+- **Ledger:** every change is a `stock_movements` row: `ARRIVAL`, `SALE_WALKIN`, `SALE_ONLINE`, `WASTAGE`, `DAMAGE`, `ADJUSTMENT_PLUS/MINUS`, `PURCHASE_VOID`, `VOID_REVERSAL`, `RETURN_TO_STOCK`. Rows are never updated or deleted (MySQL triggers). Corrections are new rows; a reversal points to its original, and each movement can be reversed once.
+- **Reservations:** an online order line holds stock when placed, releases it on reject / cancel / expiry, and on finalization releases the hold and sells the actual weighed quantity (CR-16, AC-M08-3). The orders module will call `app.modules.inventory.reservations`; staff can list holds today.
+
+### Endpoints (`/api/v1/stall/stock`)
+
+| Endpoint | Access |
+|---|---|
+| `GET ?status=IN_STOCK\|LOW_STOCK\|OUT_OF_STOCK\|OVER_RESERVED&in_stock=` stock board; `GET /{product_id}` one product with open batches and latest movements | `stock.view` |
+| `GET /alerts` over-reserved, out-of-stock and low-stock products (active ones) | `stock.view` |
+| `GET /movements?product=&batch=&movement_type=&date_from=&date_to=` the ledger, newest first, with the source document (purchase, adjustment, wastage) and who posted it | `stock.view` |
+| `GET /batches?product=&status=open\|depleted\|void\|all`, `GET /batches/{id}` (with its movements) | `stock.view` |
+| `GET /daily-summary?date=&product=` opening → purchased, sold (walk-in / online), returned, wastage, damaged, adjusted in / out → closing, per product, with totals per unit | `stock.view` |
+| `GET /reservations?product=&status=` | `stock.view` |
+| `POST /adjustments` (`direction` IN/OUT, `quantity`, `reason_code`, `note`, `unit_cost` for IN), `GET /adjustments`, `GET /adjustments/{id}` | post: `stock.adjust`; read: `stock.view` or `stock.adjust` |
+| `POST /wastage` (`loss_type` WASTAGE/DAMAGE, `quantity`, `reason_code`, `note`), `GET /wastage?loss_type=`, `GET /wastage/{id}` | post: `wastage.record`; read: `stock.view` or `wastage.record` |
+| `PATCH /{product_id}/settings` (`online_buffer_qty`, `is_sold_out_online`) | `stock.adjust` |
+
+The low-stock threshold is a product field (`PATCH /stall/products/{id}`, `low_stock_threshold_qty`). A product is low when online available < max(minimum order × 3, threshold) (BR-M08-5).
+
+### Rules enforced
+
+- **Never negative.** Stock out (adjustment, wastage, sale, finalization) is refused with `INSUFFICIENT_STOCK` (422, with the available quantity) rather than taking on-hand below zero. CHECK constraints in MySQL back this up for on-hand, reserved and every batch.
+- **Reasons.** Adjustments in: found stock, count correction, data-entry error, customer return, other. Out: count correction, data-entry error, other. Spoiled or damaged fish is recorded as wastage, not as an adjustment. Wastage reasons: spoiled, unsold discarded, returned unfit, customer return unfit, cut not collected, theft/missing, other. Damage reasons: damaged in transit, in storage, in handling, other. `OTHER` needs a note.
+- **Value.** Each adjustment and wastage entry stores the cost of the stock moved, from the batches it came from (`null` if a batch cost is unknown).
+- **Atomic.** Each request is one transaction: the document, batches, movements, stock level and audit entry are saved together or not at all.
+- **No duplicates.** `client_txn_id` (UUID) is unique per stall. A repeat returns the first result with 200 and posts nothing; reusing it for a different request returns `IDEMPOTENCY_KEY_REUSED`. Every movement also has a unique posting key.
+- **Concurrency.** Every stock decision first locks the product's `stock_levels` row, then its batches or reservations; multi-product orders lock in ascending product id. Simultaneous requests therefore queue rather than oversell or deadlock: two orders for the last kilo → exactly one succeeds (AC-M08-4). A MySQL deadlock or lock timeout retries the whole transaction up to 3 times, then returns `STOCK_CONFLICT` (409).
+- **Walk-in vs online.** A walk-in sale can take reserved stock (the fish is on the counter, CR-19) but never more than on-hand. The product then shows `OVER_RESERVED` and the order's finalization is refused until stock is corrected.
+- **Sold out online** sets online availability to 0 without touching walk-in stock; the next purchase arrival clears it (BR-M08-4).
+
+### Tenant isolation
+
+Everything is scoped to the server-resolved tenant and stall; another stall's product, batch, adjustment or wastage entry returns 404. In MySQL, `stock_reservations`, `stock_adjustments` and `wastage_entries` reference `stalls(tenant_id, id)` and `products(stall_id, id)`.
+
+### Tests
+
+- `tests/unit/test_inventory_units.py`: validation, costing, status rules, deadlock retry.
+- `tests/integration/test_inventory.py`: the API, permissions and isolation.
+- `tests/integration/test_inventory_ledger.py`: reservations, restoration, database constraints, rollback on failure.
+- `tests/integration/test_inventory_concurrency.py`: simultaneous reservations, wastage, duplicate submissions, finalize vs cancel, walk-in vs online, and first stock of a new product.
+
+### Not yet included
+
+- Day close with physical count and variance posting (M08-F7, BR-M08-3), carry-forward highlighting (M08-F10), the "add missing stock" flow for walk-in sales (design D2).
+- Owner approval and notification for large adjustments (BR-M08-2).
+- Walk-in sales and online orders themselves (M11, M12). The ledger functions they will call (`ledger.issue`, `ledger.restore`, `reservations.*`) are in place and tested.
+- A scheduled job for `reservations.expire_due` (the function exists).
+
+## 14. Adding a module (next phases)
 
 1. Create `app/modules/<name>/` with `__init__.py` (exporting `bp`), `routes.py`, `schemas.py`, `services.py` and `models.py`.
 2. Add `bp` to `V1_BLUEPRINTS` in `app/modules/__init__.py`.

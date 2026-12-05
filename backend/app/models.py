@@ -12,7 +12,14 @@ from app.modules.catalog.models import (
     SpeciesSearchTerm,
 )
 from app.modules.images.models import Media
-from app.modules.inventory.models import InventoryBatch, StockLevel, StockMovement
+from app.modules.inventory.models import (
+    InventoryBatch,
+    StockAdjustment,
+    StockLevel,
+    StockMovement,
+    StockReservation,
+    WastageEntry,
+)
 from app.modules.platform.models import AuditLog, OutboxMessage
 from app.modules.purchasing.models import Purchase, PurchaseCharge, PurchaseItem, Supplier
 from app.modules.stalls.models import (
@@ -63,12 +70,15 @@ __all__ = [
     "StallPhoto",
     "StallTranslation",
     "State",
+    "StockAdjustment",
     "StockLevel",
     "StockMovement",
+    "StockReservation",
     "Supplier",
     "Tenant",
     "TenantMembership",
     "TenantStatusHistory",
     "User",
+    "WastageEntry",
     "role_permissions",
 ]
