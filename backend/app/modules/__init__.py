@@ -21,6 +21,7 @@ from app.modules.catalog.routes import stall_bp as catalog_stall_bp
 from app.modules.health import bp as health_bp
 from app.modules.images.routes import bp as images_bp
 from app.modules.meta import bp as meta_bp
+from app.modules.purchasing.routes import purchases_bp, stock_bp, suppliers_bp
 from app.modules.stalls.public_routes import bp as public_stalls_bp
 from app.modules.stalls.routes import bp as stall_profile_bp
 from app.modules.tenancy import bp as stall_bp
@@ -35,6 +36,9 @@ V1_BLUEPRINTS = [
     images_bp,
     catalog_stall_bp,
     catalog_public_bp,
+    suppliers_bp,
+    purchases_bp,
+    stock_bp,
     admin_bp,
     catalog_admin_bp,
 ]

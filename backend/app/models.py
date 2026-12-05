@@ -12,7 +12,9 @@ from app.modules.catalog.models import (
     SpeciesSearchTerm,
 )
 from app.modules.images.models import Media
+from app.modules.inventory.models import InventoryBatch, StockLevel, StockMovement
 from app.modules.platform.models import AuditLog, OutboxMessage
+from app.modules.purchasing.models import Purchase, PurchaseCharge, PurchaseItem, Supplier
 from app.modules.stalls.models import (
     DeliveryFeeBand,
     District,
@@ -42,6 +44,7 @@ __all__ = [
     "District",
     "FishSpecies",
     "FishSpeciesTranslation",
+    "InventoryBatch",
     "Locale",
     "Media",
     "MembershipPermission",
@@ -50,6 +53,9 @@ __all__ = [
     "Product",
     "ProductPhoto",
     "ProductTranslation",
+    "Purchase",
+    "PurchaseCharge",
+    "PurchaseItem",
     "Role",
     "SpeciesSearchTerm",
     "Stall",
@@ -57,6 +63,9 @@ __all__ = [
     "StallPhoto",
     "StallTranslation",
     "State",
+    "StockLevel",
+    "StockMovement",
+    "Supplier",
     "Tenant",
     "TenantMembership",
     "TenantStatusHistory",

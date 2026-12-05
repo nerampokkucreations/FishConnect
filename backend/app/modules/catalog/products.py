@@ -256,6 +256,17 @@ def _duplicate_error(existing: Product) -> ProductDuplicate:
     return ProductDuplicate(details={"existing_product_id": existing.public_id})
 
 
+def _has_stock_history(product: Product) -> bool:
+    from app.modules.inventory.models import InventoryBatch
+
+    return (
+        db.session.execute(
+            select(InventoryBatch.id).where(InventoryBatch.product_id == product.id).limit(1)
+        ).first()
+        is not None
+    )
+
+
 # ---------------------------------------------------------------- create / update
 
 
@@ -331,6 +342,10 @@ def update_product(ctx: TenantContext, actor: User, public_id: str, data: dict) 
 
     state = _current_state(product)
     unit_changed = "sale_unit" in data and stock_unit_for(data["sale_unit"]) != product.stock_unit
+    if unit_changed and _has_stock_history(product):
+        # Stock is counted in the product's unit (grams or pieces): it can't switch once
+        # batches exist.
+        raise ProductLockedField(details={"fields": ["sale_unit"], "reason": "STOCK_EXISTS"})
     if unit_changed:
         # Quantities in the old unit are meaningless in the new one: reset unless re-sent.
         for field in QTY_FIELDS:

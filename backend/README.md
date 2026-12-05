@@ -7,6 +7,7 @@ Implemented so far:
 - **Authentication and authorization:** registration, login, sessions, password reset, RBAC, tenant isolation and employee permissions (section 9).
 - **Fish stall management:** stall registration, profile, address and map location, photos, opening hours, pickup and delivery, submission, super-admin review, and the public marketplace listing (section 10).
 - **Fish categories and products:** platform categories and a bilingual species master (super admin), and each stall's own products with grades, units, photos, activation and search (section 11).
+- **Suppliers, fish purchases and stock:** supplier records and history, multi-line purchases with transport and other expenses, landed cost, and stock batches created in one transaction when a purchase is completed (section 12).
 
 Business modules (catalog, stock, orders, ...) are added in later phases.
 
@@ -162,6 +163,8 @@ backend/
 │       ├── stalls/            /api/v1/stall (staff) and /api/v1/stalls (public)
 │       ├── images/            image validation, storage, /api/v1/media
 │       ├── catalog/           /api/v1/admin/catalog, /api/v1/stall/products, /api/v1/catalog
+│       ├── purchasing/        /api/v1/stall/suppliers, /api/v1/stall/purchases, /api/v1/stall/stock
+│       ├── inventory/         stock batches, stock levels, the append-only stock ledger
 │       └── platform/          audit log + notification outbox
 ├── migrations/                Alembic environment + revisions
 ├── tests/
@@ -392,7 +395,68 @@ These arrive with later modules:
 - Daily prices and the price board (M09), stock (M08), and preparation options with yields (M10). Products appear on the marketplace only once those exist.
 - Species requests from stalls (M04-F3), "featured today" (M04-F8), and the WRONG_SCRIPT override for brand names in master data.
 
-## 12. Adding a module (next phases)
+## 12. Suppliers, purchases and stock
+
+### Purchase lifecycle
+
+```
+DRAFT ─complete→ COMPLETED ─void (only if no stock was used)→ VOID
+  └─cancel→ CANCELLED
+```
+
+- A **draft** can be edited freely (`PUT` replaces it) and never affects stock.
+- **Completing** a purchase runs in **one database transaction**. For every line it creates a stock batch (lot) with the arrival time and landed cost, writes an `ARRIVAL` movement and updates `stock_levels`, then marks the purchase COMPLETED. If anything fails, everything is rolled back: the purchase stays a draft and stock is unchanged.
+- `POST /stall/purchases` with `"complete": true` creates and completes in the same transaction. If it fails, nothing is saved at all.
+- Every create carries a `client_txn_id` (UUID). Retrying with the same ID returns the first purchase instead of creating a second one. Completing twice adds stock once.
+- A completed purchase can't be edited. If none of its stock has been used it can be **voided** with a reason: `PURCHASE_VOID` movements reverse the stock, again in one transaction. Otherwise the API returns `PURCHASE_LOCKED` (BR-M07-3).
+
+### Endpoints (`/api/v1`)
+
+| Endpoint | Access |
+|---|---|
+| `GET /stall/suppliers?q=&supplier_type=&status=`, `GET /stall/suppliers/{id}`, `GET /stall/suppliers/{id}/history` (purchases, totals, quantities per product) | `suppliers.manage` or `purchases.manage` |
+| `POST /stall/suppliers`, `PATCH /stall/suppliers/{id}`, `POST .../{id}/deactivate`, `POST .../{id}/activate` | `suppliers.manage` |
+| `GET /stall/purchases?status=&supplier=&product=&date_from=&date_to=`, `GET /stall/purchases/{id}`, `POST /stall/purchases`, `PUT /stall/purchases/{id}` (draft), `POST .../{id}/complete`, `POST .../{id}/cancel` (draft), `POST .../{id}/void` (`reason`) | `purchases.manage` |
+| `GET /stall/stock?in_stock=`, `GET /stall/stock/{product_id}` (level, open batches in FIFO order, latest movements) | `stock.view` |
+
+### Rules enforced
+
+**Suppliers:** name and type are required. A phone number can be used by only one supplier per business (`SUPPLIER_DUPLICATE`). Suppliers are private to the business (BR-M07-5). Deactivated suppliers can't be used for new purchases (`SUPPLIER_INACTIVE`).
+
+**Purchase lines:**
+- 1–50 lines, each for a product of the caller's stall. Several lines of the same product are allowed.
+- `quantity` is an integer in the product's stock unit: **grams** for weighed products, whole pieces for counted ones. The cap is 2,000 kg (2,000,000 g) per line.
+- Price: `rate` (per kg or per piece), `amount`, or both. The missing one is derived. If both are sent they must agree within ₹1 (`AMOUNT_MISMATCH`).
+- A supplier record or a typed supplier name is required. The source type (harbour, auction, wholesaler, own boat, farm, other) is required.
+- Inactive products can be received but aren't reactivated; the response carries a `PRODUCT_INACTIVE` warning (BR-M06-5).
+
+**Charges and cost:**
+- Transport, ice, commission, loading and other expenses (other needs a description).
+- Charges are spread over the lines to the paisa, by weight when every line is weighed and otherwise by value (`allocation_basis` can be set).
+- Landed unit cost = (line amount + allocated charges) ÷ quantity, per kg or per piece (BR-M07-2). It becomes the batch cost.
+- Totals (items, charges, total) are always computed by the server. Client totals are rejected.
+
+**Dates:** the purchase date is today or up to 30 days back (IST, `DATE_OUT_OF_RANGE`). The arrival time can't be in the future and must fall on the purchase date (`ARRIVAL_TIME_INVALID`).
+
+**Stock integrity:**
+- On-hand changes only through movements (BR-M08-1). `stock_movements` is append-only: MySQL triggers reject UPDATE and DELETE.
+- Each posting has a unique key per stall, so the same line can't be received twice.
+- CHECK constraints keep on-hand ≥ 0 and 0 ≤ batch remaining ≤ received.
+- A product's sale unit can't switch between grams and pieces once it has stock (`PRODUCT_LOCKED_FIELD`).
+
+### Tenant isolation
+
+- **API:** suppliers, purchases and stock are scoped to the server-resolved tenant and stall. Another stall's purchase, supplier or product returns 404, and `X-Tenant-ID` for a foreign stall returns 403.
+- **Database:** purchases, lines, charges, batches, stock levels and movements all reference `stalls(tenant_id, id)`. Lines, batches and movements reference `products(stall_id, id)`. Purchases reference `suppliers(tenant_id, id)`.
+- **Tests:** `tests/integration/test_purchase_integrity.py` (failure injection, ledger rules and isolation).
+
+### Not yet included
+
+- Supplier payments, balances and statements (M07-F5/F6), returns to suppliers (M07-F7).
+- Stock adjustments, wastage, day close, reservations and sales (consumption of batches).
+- Editing a completed purchase line before its stock is used. Today: void and re-enter.
+
+## 13. Adding a module (next phases)
 
 1. Create `app/modules/<name>/` with `__init__.py` (exporting `bp`), `routes.py`, `schemas.py`, `services.py` and `models.py`.
 2. Add `bp` to `V1_BLUEPRINTS` in `app/modules/__init__.py`.

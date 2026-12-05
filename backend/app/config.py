@@ -98,6 +98,7 @@ class BaseConfig:
     MAX_PRODUCT_PHOTOS = 4  # SRS M04: product photos <= 4
     MAX_DELIVERY_RADIUS_M = 10_000  # platform cap (BR-M02-3)
     RESUBMIT_COOLDOWN_DAYS = 7  # after a rejection
+    PURCHASE_BACKDATE_DAYS = 30  # SRS M07: purchase date >= today - 30 days
 
     # Rate limiting (Flask-Limiter). memory:// is per process: use Redis with >1 worker.
     RATELIMIT_ENABLED = True

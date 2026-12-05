@@ -213,6 +213,23 @@ def require_tenant_permission(*codes: str) -> Callable:
     return decorator
 
 
+def require_any_tenant_permission(*codes: str) -> Callable:
+    """Require at least one of the listed tenant permissions in the selected tenant."""
+
+    def decorator(fn: Callable) -> Callable:
+        @wraps(fn)
+        @login_required
+        def wrapper(*args: Any, **kwargs: Any):
+            ctx = current_tenant()
+            if not any(code in ctx.permissions for code in codes):
+                raise Forbidden(details={"required_any_of": list(codes)})
+            return fn(*args, **kwargs)
+
+        return wrapper
+
+    return decorator
+
+
 class OwnerOnly(Forbidden):
     code = "OWNER_ONLY"
     message = "Only the stall owner can do this."
