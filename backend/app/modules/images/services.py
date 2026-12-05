@@ -35,15 +35,27 @@ def read_upload(file: FileStorage | None) -> bytes:
 
 def store_tenant_image(ctx: TenantContext, actor: User, data: bytes, *, folder: str) -> Media:
     """Normalise and store an image owned by the tenant. The caller commits."""
+    return _store(
+        actor, data, tenant_id=ctx.tenant_id, prefix=f"tenants/{ctx.tenant_public_id}/{folder}"
+    )
+
+
+def store_platform_image(actor: User, data: bytes, *, folder: str) -> Media:
+    """Normalise and store a platform image (master data, ``tenant_id`` NULL). The caller
+    commits."""
+    return _store(actor, data, tenant_id=None, prefix=f"platform/{folder}")
+
+
+def _store(actor: User, data: bytes, *, tenant_id: int | None, prefix: str) -> Media:
     webp, width, height = normalize_image(data, max_side=current_app.config["MAX_IMAGE_SIDE_PX"])
     public_id = new_ulid()
-    key = f"tenants/{ctx.tenant_public_id}/{folder}/{public_id}.webp"
+    key = f"{prefix}/{public_id}.webp"
     storage = get_storage()
     storage.save(key, webp)
     try:
         media = Media(
             public_id=public_id,
-            tenant_id=ctx.tenant_id,
+            tenant_id=tenant_id,
             storage_key=key,
             content_type=OUTPUT_CONTENT_TYPE,
             size_bytes=len(webp),

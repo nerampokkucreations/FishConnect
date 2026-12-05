@@ -95,6 +95,7 @@ class BaseConfig:
     MAX_IMAGE_BYTES = 5 * 1024 * 1024  # SRS M01: photos <= 5 MB
     MAX_IMAGE_SIDE_PX = 1600  # stored images are resized and re-encoded as WebP
     MAX_GALLERY_PHOTOS = 6
+    MAX_PRODUCT_PHOTOS = 4  # SRS M04: product photos <= 4
     MAX_DELIVERY_RADIUS_M = 10_000  # platform cap (BR-M02-3)
     RESUBMIT_COOLDOWN_DAYS = 7  # after a rejection
 

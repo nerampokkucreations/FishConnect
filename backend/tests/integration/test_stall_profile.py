@@ -47,7 +47,7 @@ def test_owner_registers_stall_as_hidden_draft(owner, make_api):
     assert stall["location"] == {"latitude": 9.9816, "longitude": 76.2999}
     assert body["is_public"] is False
     pending = {i["key"] for i in body["checklist"] if not i["done"]}
-    assert pending == {"cover_photo", "opening_hours"}
+    assert pending == {"cover_photo", "opening_hours", "active_product"}
     # AC-M01-1: a draft is not visible anywhere in the marketplace
     anonymous = make_api()
     assert anonymous.get("/api/v1/stalls").get_json()["stalls"] == []

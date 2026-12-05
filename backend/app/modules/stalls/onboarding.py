@@ -20,6 +20,7 @@ from sqlalchemy import func, select
 from app.core.time import utcnow
 from app.extensions import db
 from app.modules.auth.models import User
+from app.modules.catalog.models import Product
 from app.modules.platform.audit import write_audit
 from app.modules.platform.outbox import enqueue_email
 from app.modules.stalls.errors import (
@@ -57,6 +58,7 @@ CHECKLIST_LABELS = {
     "cover_photo": "Stall photo",
     "opening_hours": "Opening hours",
     "fulfilment_mode": "Pickup or delivery",
+    "active_product": "At least one active product",
 }
 
 
@@ -70,11 +72,10 @@ def owner_of(tenant_id: int) -> User | None:
 
 
 def checklist(tenant: Tenant) -> list[dict]:
-    """BR-M01-5 submission requirements. "At least one active product" is added with the
-    catalog module."""
+    """BR-M01-5 submission requirements."""
     owner = owner_of(tenant.id)
     stall = db.session.execute(select(Stall).where(Stall.tenant_id == tenant.id)).scalars().first()
-    has_name = has_hours = False
+    has_name = has_hours = has_product = False
     if stall is not None:
         has_name = (
             db.session.execute(
@@ -90,6 +91,16 @@ def checklist(tenant: Tenant) -> list[dict]:
             ).scalar_one()
             > 0
         )
+        has_product = (
+            db.session.execute(
+                select(Product.id).where(
+                    Product.tenant_id == tenant.id,
+                    Product.stall_id == stall.id,
+                    Product.is_active.is_(True),
+                )
+            ).first()
+            is not None
+        )
     done = {
         "email_verified": bool(owner and owner.email_verified_at),
         "stall_profile": stall is not None and has_name,
@@ -97,6 +108,7 @@ def checklist(tenant: Tenant) -> list[dict]:
         "cover_photo": bool(stall and stall.cover_media_id),
         "opening_hours": has_hours,
         "fulfilment_mode": bool(stall and (stall.pickup_enabled or stall.delivery_enabled)),
+        "active_product": has_product,
     }
     return [{"key": k, "label": CHECKLIST_LABELS[k], "done": v} for k, v in done.items()]
 

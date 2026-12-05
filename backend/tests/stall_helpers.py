@@ -74,7 +74,8 @@ def verified_owner(api: Api, app, n: int = 1) -> dict:
 
 
 def build_ready_stall(api: Api, **profile) -> dict:
-    """Create a stall with everything needed for submission; returns the overview."""
+    """Create a stall with everything needed for submission (including one active product);
+    returns the overview."""
     response = api.post("/api/v1/stall/profile", profile_payload(**profile))
     assert response.status_code == 201, response.get_json()
     assert upload(api, image_bytes(), kind="cover").status_code == 201
@@ -94,7 +95,45 @@ def build_ready_stall(api: Api, **profile) -> dict:
         },
     )
     assert response.status_code == 200, response.get_json()
-    return response.get_json()
+    add_test_product(api)
+    return api.get("/api/v1/stall/profile").get_json()
+
+
+def fixture_species_id(app) -> str:
+    """A species for stall tests (BR-M01-5 needs one active product). Inserted directly:
+    master data is test fixture data here, not the subject of the test."""
+    from sqlalchemy import select
+
+    from app.extensions import db
+    from app.modules.catalog.models import (
+        Category,
+        CategoryTranslation,
+        FishSpecies,
+        FishSpeciesTranslation,
+    )
+
+    with app.app_context():
+        existing = db.session.execute(select(FishSpecies.public_id)).scalars().first()
+        if existing:
+            return existing
+        category = Category(code="TEST_FISH", sort_order=0)
+        db.session.add(category)
+        db.session.flush()
+        db.session.add(CategoryTranslation(category_id=category.id, locale="en", name="Fish"))
+        species = FishSpecies(category_id=category.id, default_sale_unit="KG")
+        db.session.add(species)
+        db.session.flush()
+        for locale, name in (("en", "Ayala"), ("ml", "അയല")):
+            db.session.add(FishSpeciesTranslation(species_id=species.id, locale=locale, name=name))
+        db.session.commit()
+        return species.public_id
+
+
+def add_test_product(api: Api) -> dict:
+    species = fixture_species_id(api.client.application)
+    response = api.post("/api/v1/stall/products", {"species": species, "size_grade": "MEDIUM"})
+    assert response.status_code == 201, response.get_json()
+    return response.get_json()["product"]
 
 
 def admin_client(app, make_api) -> Api:

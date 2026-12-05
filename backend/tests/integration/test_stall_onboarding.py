@@ -60,9 +60,22 @@ def test_submission_lists_missing_items(owner):
     response = owner.post(SUBMIT)  # AC-M01-2
     assert response.status_code == 422 and code(response) == "SUBMISSION_INCOMPLETE"
     missing = {m["key"] for m in response.get_json()["error"]["details"]["missing"]}
-    assert missing == {"opening_hours", "cover_photo", "fssai_number"}
+    assert missing == {"opening_hours", "cover_photo", "fssai_number", "active_product"}
     no_stall = owner.request("PATCH", PROFILE, json={"fssai_number": "11223344556677"})
     assert no_stall.status_code == 200
+
+
+def test_submission_needs_an_active_product(owner):
+    """BR-M01-5: at least one active product; a deactivated one doesn't count."""
+    build_ready_stall(owner)
+    product = owner.get("/api/v1/stall/products").get_json()["products"][0]
+    owner.post(f"/api/v1/stall/products/{product['id']}/deactivate")
+    response = owner.post(SUBMIT)
+    assert code(response) == "SUBMISSION_INCOMPLETE"
+    missing = [m["key"] for m in response.get_json()["error"]["details"]["missing"]]
+    assert missing == ["active_product"]
+    owner.post(f"/api/v1/stall/products/{product['id']}/activate")
+    assert owner.post(SUBMIT).get_json()["tenant"]["status"] == "PENDING_APPROVAL"
 
 
 def test_submission_without_a_stall(owner):

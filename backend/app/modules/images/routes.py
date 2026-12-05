@@ -1,5 +1,6 @@
-"""GET /api/v1/media/<id>: images of customer-visible stalls are public; any other image is
-served only to active members of the owning tenant. Everyone else gets 404 (existence is not
+"""GET /api/v1/media/<id>: images of customer-visible stalls and species-master images are
+public; any other image (including product photos, until products go online with daily prices)
+is served only to active members of the owning tenant. Everyone else gets 404 (existence is not
 revealed)."""
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ from app.core.ids import is_ulid
 from app.extensions import db
 from app.modules.auth.access import current_user
 from app.modules.auth.tokens import ACCESS_COOKIE
+from app.modules.catalog.master import species_is_public_image
 from app.modules.images.models import Media
 from app.modules.images.storage import get_storage
 from app.modules.stalls.public import media_is_public
@@ -48,7 +50,10 @@ def get_media(public_id):
     ).scalar_one_or_none()
     if media is None:
         raise NotFound()
-    public = media_is_public(media.id)
+    if media.tenant_id is None:
+        public = species_is_public_image(media.id)  # platform master-data images
+    else:
+        public = media_is_public(media.id)
     if not public and not _is_member(media.tenant_id):
         raise NotFound()
     storage = get_storage()

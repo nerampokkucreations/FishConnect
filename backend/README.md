@@ -6,6 +6,7 @@ Implemented so far:
 - **Foundation:** application factory, configuration, database connection, migrations, API versioning, error handling, validation, logging, CORS and health checks.
 - **Authentication and authorization:** registration, login, sessions, password reset, RBAC, tenant isolation and employee permissions (section 9).
 - **Fish stall management:** stall registration, profile, address and map location, photos, opening hours, pickup and delivery, submission, super-admin review, and the public marketplace listing (section 10).
+- **Fish categories and products:** platform categories and a bilingual species master (super admin), and each stall's own products with grades, units, photos, activation and search (section 11).
 
 Business modules (catalog, stock, orders, ...) are added in later phases.
 
@@ -160,6 +161,7 @@ backend/
 │       ├── admin/             /api/v1/admin: super-admin users and stall review
 │       ├── stalls/            /api/v1/stall (staff) and /api/v1/stalls (public)
 │       ├── images/            image validation, storage, /api/v1/media
+│       ├── catalog/           /api/v1/admin/catalog, /api/v1/stall/products, /api/v1/catalog
 │       └── platform/          audit log + notification outbox
 ├── migrations/                Alembic environment + revisions
 ├── tests/
@@ -298,7 +300,7 @@ Customers see a stall only when **the business is ACTIVE and the stall is ACTIVE
 - Locations are stored as `POINT SRID 4326` with a spatial index.
 
 **Submission:**
-- These must be done first: email verified, stall profile, FSSAI number, cover photo, opening hours, and pickup or delivery. Otherwise the API returns `SUBMISSION_INCOMPLETE` with the missing items.
+- These must be done first: email verified, stall profile, FSSAI number, cover photo, opening hours, pickup or delivery, and at least one active product. Otherwise the API returns `SUBMISSION_INCOMPLETE` with the missing items.
 - Submitting again while pending is idempotent.
 - The admin's approval re-checks the list.
 
@@ -336,11 +338,61 @@ These arrive with later modules:
 - Closure dates and the manual open/closed override (ordering).
 - Billing and stock policies (orders).
 - UPI settings (payments).
-- The "at least one active product" check (catalog).
 - In-app notifications.
 - A re-verification workflow for changing verified fields on a live stall. For now these changes go through support.
 
-## 11. Adding a module (next phases)
+## 11. Fish categories and products
+
+### Who manages what
+
+- **Super admin** manages the platform master data (BR-M04-8): **categories** (e.g. Sea fish / കടൽ മീൻ) and the **species master** (e.g. Ayala / അയല, with aliases such as "Indian mackerel"). Nothing is seeded in code. The catalogue is entered through the admin API.
+- **Stall staff** manage their stall's **products**. A product is a species plus size grade plus form, with its own unit, quantities, names, description and photos. Viewing needs any membership; changes need `catalog.manage` (owners always have it, employees only when granted).
+- Products can be set up before the stall is approved (BR-M01-4). Submission needs at least one active product.
+
+### Endpoints (`/api/v1`)
+
+| Endpoint | Access |
+|---|---|
+| `GET /admin/catalog/categories`, `POST /admin/catalog/categories`, `PATCH /admin/catalog/categories/{code}`, `POST .../{code}/deactivate`, `POST .../{code}/activate` | super admin |
+| `GET /admin/catalog/species?q=&category=&include_inactive=`, `POST /admin/catalog/species`, `GET` / `PATCH /admin/catalog/species/{id}`, `POST .../{id}/deactivate`, `POST .../{id}/activate`, `PUT .../{id}/image` (multipart `file`) | super admin |
+| `GET /catalog/categories`, `GET /catalog/species?q=&category=&limit=&offset=` (active entries only) | public |
+| `GET /stall/products?q=&category=&species=&status=active\|inactive\|all&show_online=&sell_walkin=&sale_unit=&form=&size_grade=&limit=&offset=`, `GET /stall/products/{id}` | any staff member |
+| `POST /stall/products`, `PATCH /stall/products/{id}`, `POST .../{id}/deactivate`, `POST .../{id}/activate`, `POST .../{id}/photos` (multipart `file`), `DELETE .../{id}/photos/{photo_id}` | `catalog.manage` |
+
+### Rules enforced
+
+**Names (M05):**
+- Species and category names are required in English and Malayalam. English fields must use Latin letters. Malayalam master names must use Malayalam script only.
+- Text is stored in Unicode NFC, with old-style chillu letters converted to the atomic ones.
+- A product's display name defaults to species name plus grade, e.g. "Ayala — Medium" / "അയല — ഇടത്തരം". Stalls can override it per language; Malayalam overrides must contain Malayalam (brand words in Latin are allowed).
+
+**Search:**
+- Species names and aliases are normalised (case, Latin accents, joiners, punctuation) and matched by word prefix in both scripts. "ayala", "അയല" and "mackerel" find the same species; "chaala" finds Mathi.
+- Product search also matches the stall's own name overrides.
+
+**Products (M04):**
+- Every product links to an active species in an active category (`SPECIES_NOT_FOUND`, `SPECIES_INACTIVE`, `CATEGORY_INACTIVE`). The species can't be changed later.
+- (stall, species, grade, form) is unique (`PRODUCT_DUPLICATE`, with the existing product's ID). Grades are SMALL, MEDIUM, LARGE, JUMBO or a free label of up to 30 characters such as "30-40/kg". Forms in R1: FRESH and DRIED.
+- Units: `KG` and `PIECE_WEIGHED` are stocked in grams, with quantities sent in kg (up to 3 decimals). `PIECE_FIXED` and `PACK` are stocked in whole pieces. The sale unit defaults to the species default. Quantity defaults: 0.250/0.250 kg or 1/1 piece.
+- The minimum must be a multiple of the step (`STEP_MISMATCH`, with a suggestion), and the maximum per order at least the minimum (cap 500 kg or 1000 pieces). `PIECE_WEIGHED` needs an approximate piece weight (0.010–20 kg); `PACK` needs a net weight (0.010–50 kg).
+- Changing a product to a different stock unit resets the quantities to that unit's defaults unless new ones are sent.
+- `NET` billing is rejected (`NET_REQUIRES_PREPARATION`) until preparation options exist.
+- Once a product has been sold (`is_locked`, set by sales and orders later), its sale unit and billing basis can't change (`PRODUCT_LOCKED_FIELD`).
+- Products are never deleted (BR-M04-4): they are deactivated. Deactivating a species or category hides it from search and blocks new products, but leaves existing products alone.
+- Up to 4 photos per product, processed like stall photos. Product photos are private to the stall's staff until products go online. The species photo is shown when a product has none.
+
+### Tenant isolation
+
+- **API:** every `/stall/products` query is scoped to the server-resolved tenant and its stall. Another stall's product returns 404, `X-Tenant-ID` for a foreign stall returns 403, and `tenant_id` / `stall_id` in a request body are rejected.
+- **Database:** `products` references `stalls(tenant_id, id)`. `product_photos` references `stalls(tenant_id, id)`, `products(stall_id, id)` and `media(tenant_id, id)`. CHECK constraints enforce the unit rules.
+- **Tests:** `tests/integration/test_product_isolation.py`.
+
+### Not yet included
+
+- Daily prices and the price board (M09), stock (M08), and preparation options with yields (M10). Products appear on the marketplace only once those exist.
+- Species requests from stalls (M04-F3), "featured today" (M04-F8), and the WRONG_SCRIPT override for brand names in master data.
+
+## 12. Adding a module (next phases)
 
 1. Create `app/modules/<name>/` with `__init__.py` (exporting `bp`), `routes.py`, `schemas.py`, `services.py` and `models.py`.
 2. Add `bp` to `V1_BLUEPRINTS` in `app/modules/__init__.py`.
