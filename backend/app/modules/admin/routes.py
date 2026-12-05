@@ -7,9 +7,10 @@ from flask import Blueprint, jsonify
 from marshmallow import fields, validate
 
 from app.core.validation import BaseSchema, validate_json, validate_query
-from app.modules.admin import services
+from app.modules.admin import services, tenants
 from app.modules.auth.access import current_user, super_admin_required
 from app.modules.auth.schemas import Trimmed
+from app.modules.tenancy.models import TenantStatus
 
 bp = Blueprint("admin", __name__, url_prefix="/admin")
 
@@ -42,3 +43,114 @@ def suspend_user(public_id, body):
 @validate_json(ReasonSchema)
 def reactivate_user(public_id, body):
     return jsonify({"user": services.reactivate_user(current_user(), public_id, body["reason"])})
+
+
+# ---------------------------------------------------------------- stall registrations
+
+
+class TenantListSchema(BaseSchema):
+    status = fields.String(
+        load_default=TenantStatus.PENDING_APPROVAL,
+        validate=validate.OneOf(
+            [
+                TenantStatus.DRAFT,
+                TenantStatus.PENDING_APPROVAL,
+                TenantStatus.CHANGES_REQUESTED,
+                TenantStatus.ACTIVE,
+                TenantStatus.REJECTED,
+                TenantStatus.SUSPENDED,
+                TenantStatus.CLOSED,
+            ]
+        ),
+    )
+    limit = fields.Integer(load_default=20, validate=validate.Range(min=1, max=100))
+    offset = fields.Integer(load_default=0, validate=validate.Range(min=0))
+
+
+class NoteSchema(BaseSchema):
+    note = Trimmed(load_default=None, allow_none=True, validate=validate.Length(max=1000))
+
+
+class RequiredNoteSchema(BaseSchema):
+    note = Trimmed(required=True, validate=validate.Length(min=3, max=1000))
+
+
+class RejectSchema(RequiredNoteSchema):
+    reason_code = fields.String(required=True, validate=validate.OneOf(tenants.REJECT_REASONS))
+
+
+class SuspendSchema(RequiredNoteSchema):
+    reason_code = fields.String(required=True, validate=validate.OneOf(tenants.SUSPEND_REASONS))
+
+
+@bp.get("/tenants")
+@super_admin_required
+@validate_query(TenantListSchema)
+def list_tenants(query):
+    return jsonify(tenants.list_tenants(query["status"], query["limit"], query["offset"]))
+
+
+@bp.get("/tenants/<public_id>")
+@super_admin_required
+def tenant_detail(public_id):
+    return jsonify({"tenant": tenants.tenant_detail(public_id)})
+
+
+@bp.post("/tenants/<public_id>/approve")
+@super_admin_required
+@validate_json(NoteSchema)
+def approve_tenant(public_id, body):
+    result = tenants.decide(current_user(), public_id, TenantStatus.ACTIVE, note=body["note"])
+    return jsonify({"tenant": result})
+
+
+@bp.post("/tenants/<public_id>/request-changes")
+@super_admin_required
+@validate_json(RequiredNoteSchema)
+def request_changes(public_id, body):
+    result = tenants.decide(
+        current_user(),
+        public_id,
+        TenantStatus.CHANGES_REQUESTED,
+        reason_code="CHANGES_REQUESTED",
+        note=body["note"],
+    )
+    return jsonify({"tenant": result})
+
+
+@bp.post("/tenants/<public_id>/reject")
+@super_admin_required
+@validate_json(RejectSchema)
+def reject_tenant(public_id, body):
+    result = tenants.decide(
+        current_user(),
+        public_id,
+        TenantStatus.REJECTED,
+        reason_code=body["reason_code"],
+        note=body["note"],
+    )
+    return jsonify({"tenant": result})
+
+
+@bp.post("/tenants/<public_id>/suspend")
+@super_admin_required
+@validate_json(SuspendSchema)
+def suspend_tenant(public_id, body):
+    result = tenants.decide(
+        current_user(),
+        public_id,
+        TenantStatus.SUSPENDED,
+        reason_code=body["reason_code"],
+        note=body["note"],
+    )
+    return jsonify({"tenant": result})
+
+
+@bp.post("/tenants/<public_id>/reactivate")
+@super_admin_required
+@validate_json(RequiredNoteSchema)
+def reactivate_tenant(public_id, body):
+    result = tenants.decide(
+        current_user(), public_id, TenantStatus.ACTIVE, reason_code="REACTIVATED", note=body["note"]
+    )
+    return jsonify({"tenant": result})

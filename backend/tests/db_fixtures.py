@@ -21,7 +21,7 @@ from app.extensions import db
 from tests.support import register_test_routes
 
 MIGRATIONS_DIR = str(Path(__file__).resolve().parents[1] / "migrations")
-REFERENCE_TABLES = {"alembic_version", "locales", "roles", "permissions"}
+REFERENCE_TABLES = {"alembic_version", "locales", "roles", "permissions", "states", "districts"}
 
 
 def _assert_test_database(engine) -> None:
@@ -63,8 +63,9 @@ def truncate_data_tables() -> None:
 
 
 @pytest.fixture
-def db_app(migrated_db, monkeypatch):
+def db_app(migrated_db, monkeypatch, tmp_path):
     monkeypatch.delenv("CORS_ORIGINS", raising=False)
+    monkeypatch.setenv("UPLOAD_DIR", str(tmp_path / "uploads"))
     application = create_app("testing")
     register_test_routes(application)
     with application.app_context():

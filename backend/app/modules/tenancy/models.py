@@ -142,3 +142,21 @@ class MembershipPermission(db.Model):
     granted_at = sa.Column(
         DateTime6, nullable=False, default=utcnow, server_default=sa.text("CURRENT_TIMESTAMP(6)")
     )
+
+
+class TenantStatusHistory(db.Model):
+    """Every tenant status change with reviewer, reason and note (BR-M01-6)."""
+
+    __tablename__ = "tenant_status_history"
+    __table_args__ = (
+        sa.Index("ix_tenant_status_history_tenant_id_created_at", "tenant_id", "created_at"),
+    )
+
+    id = pk_column()
+    tenant_id = sa.Column(BigId, sa.ForeignKey("tenants.id"), nullable=False)
+    from_status: Mapped[str | None] = mapped_column(sa.String(20))
+    to_status: Mapped[str] = mapped_column(sa.String(20), nullable=False)
+    reason_code: Mapped[str | None] = mapped_column(sa.String(40))
+    note: Mapped[str | None] = mapped_column(sa.String(1000))
+    actor_user_id = sa.Column(BigId, sa.ForeignKey("users.id"), nullable=False)
+    created_at = created_at_column()

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import secrets
+from pathlib import Path
 from typing import ClassVar
 
 
@@ -89,6 +90,14 @@ class BaseConfig:
     # Number of reverse proxies (Nginx) in front of the app, used to find the client IP.
     TRUSTED_PROXY_COUNT = 0
 
+    # Stalls and uploads
+    UPLOAD_DIR = str(Path(__file__).resolve().parents[1] / "var" / "uploads")
+    MAX_IMAGE_BYTES = 5 * 1024 * 1024  # SRS M01: photos <= 5 MB
+    MAX_IMAGE_SIDE_PX = 1600  # stored images are resized and re-encoded as WebP
+    MAX_GALLERY_PHOTOS = 6
+    MAX_DELIVERY_RADIUS_M = 10_000  # platform cap (BR-M02-3)
+    RESUBMIT_COOLDOWN_DAYS = 7  # after a rejection
+
     # Rate limiting (Flask-Limiter). memory:// is per process: use Redis with >1 worker.
     RATELIMIT_ENABLED = True
     RATELIMIT_STORAGE_URI = "memory://"
@@ -127,6 +136,7 @@ class BaseConfig:
         cfg["FRONTEND_BASE_URL"] = _env("FRONTEND_BASE_URL", cls.FRONTEND_BASE_URL)
         cfg["TRUSTED_PROXY_COUNT"] = _env_int("TRUSTED_PROXY_COUNT", cls.TRUSTED_PROXY_COUNT)
         cfg["RATELIMIT_STORAGE_URI"] = _env("RATELIMIT_STORAGE_URI", cls.RATELIMIT_STORAGE_URI)
+        cfg["UPLOAD_DIR"] = _env("UPLOAD_DIR", cls.UPLOAD_DIR)
         cls.validate(cfg)
         return cfg
 

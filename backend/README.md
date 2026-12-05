@@ -5,6 +5,7 @@ The REST API for FishConnect, built with Python 3.14, Flask, SQLAlchemy 2, Flask
 Implemented so far:
 - **Foundation:** application factory, configuration, database connection, migrations, API versioning, error handling, validation, logging, CORS and health checks.
 - **Authentication and authorization:** registration, login, sessions, password reset, RBAC, tenant isolation and employee permissions (section 9).
+- **Fish stall management:** stall registration, profile, address and map location, photos, opening hours, pickup and delivery, submission, super-admin review, and the public marketplace listing (section 10).
 
 Business modules (catalog, stock, orders, ...) are added in later phases.
 
@@ -125,6 +126,7 @@ The app picks its environment from `APP_ENV`: `development` (the default), `test
 | `ACCESS_TOKEN_TTL_S`, `REFRESH_TOKEN_TTL_S`, `ADMIN_SESSION_TTL_S` | – | 15 min / 30 days / 8 h by default |
 | `TOTP_ENCRYPTION_KEY` | recommended in production | Fernet key for super-admin TOTP secrets. If empty, a key is derived from `SECRET_KEY`. |
 | `TRUSTED_PROXY_COUNT` | production: `1` behind Nginx | Number of trusted proxies whose `X-Forwarded-*` headers give the real client IP (used for rate limits and audit) |
+| `UPLOAD_DIR` | production | Image storage folder (default `backend/var/uploads`, git-ignored) |
 | `RATELIMIT_STORAGE_URI` | – | `memory://` by default. It counts per process, so use Redis when running several Gunicorn workers. |
 
 Every database session uses `READ COMMITTED` isolation, the UTC time zone and `utf8mb4`, as specified in `docs/DATABASE_DESIGN.md` §6.4 and §11.
@@ -155,7 +157,9 @@ backend/
 │       ├── meta/              /api/v1/meta
 │       ├── auth/              /api/v1/auth: models, tokens/cookies, access middleware, CLI
 │       ├── tenancy/           /api/v1/stall: tenant context, permissions, employees
-│       ├── admin/             /api/v1/admin: super-admin user management
+│       ├── admin/             /api/v1/admin: super-admin users and stall review
+│       ├── stalls/            /api/v1/stall (staff) and /api/v1/stalls (public)
+│       ├── images/            image validation, storage, /api/v1/media
 │       └── platform/          audit log + notification outbox
 ├── migrations/                Alembic environment + revisions
 ├── tests/
@@ -261,7 +265,82 @@ pytest tests/integration -m db     # auth, RBAC and tenant-isolation tests again
 
 The `db` fixtures reset **only** a database whose name ends in `_test`. They run the real migrations (upgrade → downgrade → upgrade) once per session.
 
-## 10. Adding a module (next phases)
+## 10. Fish stall management
+
+### Lifecycle
+
+```
+Owner: register (/auth/register/owner) → create stall (DRAFT) → photos, hours, fulfilment → submit
+Admin: PENDING_APPROVAL → approve (ACTIVE) | request changes (CHANGES_REQUESTED) | reject (REJECTED, resubmit after 7 days)
+Live:  ACTIVE ⇄ SUSPENDED (admin)     stall ACTIVE ⇄ INACTIVE (owner takes it offline)
+```
+
+Customers see a stall only when **the business is ACTIVE and the stall is ACTIVE**. Draft, pending, rejected, suspended and owner-paused stalls are hidden from search. Their detail pages and images return 404.
+
+### Endpoints (`/api/v1`)
+
+| Endpoint | Access |
+|---|---|
+| `GET /stall/profile` (profile, status, checklist, last decision) | any staff member |
+| `POST /stall/profile` (register the stall) | owner |
+| `PATCH /stall/profile`, `PUT /stall/hours`, `POST /stall/photos` (multipart `file`, `kind=cover\|gallery`), `DELETE /stall/photos/{id}` | `stall.profile.manage` |
+| `PUT /stall/fulfilment` (pickup, delivery, radius, minimum orders, fee bands), `POST /stall/status` (`ACTIVE`/`INACTIVE`) | `stall.settings.manage` |
+| `POST /stall/submit` | owner |
+| `GET /admin/tenants?status=PENDING_APPROVAL`, `GET /admin/tenants/{id}` | super admin |
+| `POST /admin/tenants/{id}/approve`, `/request-changes`, `/reject`, `/suspend`, `/reactivate` | super admin |
+| `GET /stalls?district=&q=&latitude=&longitude=&radius_km=&limit=&offset=`, `GET /stalls/{slug}`, `GET /districts` | public |
+| `GET /media/{id}` | public for visible stalls, otherwise only the stall's own staff |
+
+### Rules enforced
+
+**Region (Kerala only in R1):**
+- PIN codes must start with 67, 68 or 69, and the map pin must be inside Kerala's bounding box. Otherwise the API returns `LOCATION_OUT_OF_REGION`.
+- Locations are stored as `POINT SRID 4326` with a spatial index.
+
+**Submission:**
+- These must be done first: email verified, stall profile, FSSAI number, cover photo, opening hours, and pickup or delivery. Otherwise the API returns `SUBMISSION_INCOMPLETE` with the missing items.
+- Submitting again while pending is idempotent.
+- The admin's approval re-checks the list.
+
+**Verified fields:**
+- Legal name, address, district, PIN code, map location and FSSAI number are locked while the stall is under review or live (`REVERIFICATION_REQUIRED`).
+- They can be edited in DRAFT, CHANGES_REQUESTED and REJECTED.
+
+**Hours:**
+- Up to 4 sessions per day.
+- Closing time must be after opening time, so overnight sessions aren't allowed.
+- Sessions can't overlap (`HOURS_OVERLAP`).
+- "Open now" is computed in IST.
+
+**Delivery:**
+- The radius is 500 m up to the platform cap of 10 km (`VALUE_EXCEEDS_PLATFORM_LIMIT`).
+- Fee bands must start at 0, have no gaps or overlaps, and cover the radius (`FEE_BANDS_INVALID`).
+- An active stall must keep pickup or delivery enabled (`NO_FULFILMENT_MODE`).
+
+**Photos:**
+- One cover and up to 6 gallery images.
+- JPEG, PNG or WebP, at most 5 MB.
+- Every upload is decoded, size-checked against decompression bombs, resized to 1600 px and re-encoded as WebP, which removes EXIF and GPS data.
+
+**Every decision** is stored in `tenant_status_history` with the reviewer, reason code and note. It is also audit-logged, and the owner is emailed through the outbox.
+
+### Tenant isolation
+
+- **API:** every `/stall/*` query is scoped to the tenant resolved on the server from the caller's membership. URLs carry no stall or tenant IDs. Another tenant's photo IDs return 404, and `X-Tenant-ID` for a foreign stall returns 403.
+- **Database:** `stall_hours`, `delivery_fee_bands` and `stall_photos` reference `stalls(tenant_id, id)`. `stalls.cover_media_id` and `stall_photos.media_id` reference `media(tenant_id, id)`. Rows that mix tenants are rejected by MySQL itself.
+- **Tests:** `tests/integration/test_stall_isolation.py`.
+
+### Not yet included
+
+These arrive with later modules:
+- Closure dates and the manual open/closed override (ordering).
+- Billing and stock policies (orders).
+- UPI settings (payments).
+- The "at least one active product" check (catalog).
+- In-app notifications.
+- A re-verification workflow for changing verified fields on a live stall. For now these changes go through support.
+
+## 11. Adding a module (next phases)
 
 1. Create `app/modules/<name>/` with `__init__.py` (exporting `bp`), `routes.py`, `schemas.py`, `services.py` and `models.py`.
 2. Add `bp` to `V1_BLUEPRINTS` in `app/modules/__init__.py`.

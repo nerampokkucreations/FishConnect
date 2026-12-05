@@ -16,7 +16,10 @@ are added in later phases. Register each new blueprint in V1_BLUEPRINTS.
 from app.modules.admin import bp as admin_bp
 from app.modules.auth import bp as auth_bp
 from app.modules.health import bp as health_bp
+from app.modules.images.routes import bp as images_bp
 from app.modules.meta import bp as meta_bp
+from app.modules.stalls.public_routes import bp as public_stalls_bp
+from app.modules.stalls.routes import bp as stall_profile_bp
 from app.modules.tenancy import bp as stall_bp
 
 V1_BLUEPRINTS = [
@@ -24,5 +27,8 @@ V1_BLUEPRINTS = [
     meta_bp,
     auth_bp,
     stall_bp,
+    stall_profile_bp,
+    public_stalls_bp,
+    images_bp,
     admin_bp,
 ]

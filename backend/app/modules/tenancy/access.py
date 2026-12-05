@@ -31,7 +31,8 @@ from app.modules.tenancy.models import (
 )
 
 TENANT_HEADER = "X-Tenant-ID"
-_BLOCKED_STATUSES = frozenset({TenantStatus.CLOSED, TenantStatus.REJECTED})
+# REJECTED tenants keep access so the owner can fix the profile and resubmit (M01-F6).
+_BLOCKED_STATUSES = frozenset({TenantStatus.CLOSED})
 
 
 class NoTenantAccess(Forbidden):
@@ -210,3 +211,21 @@ def require_tenant_permission(*codes: str) -> Callable:
         return wrapper
 
     return decorator
+
+
+class OwnerOnly(Forbidden):
+    code = "OWNER_ONLY"
+    message = "Only the stall owner can do this."
+
+
+def require_tenant_owner(fn: Callable) -> Callable:
+    """Require the OWNER role in the selected tenant (actions that are not grantable)."""
+
+    @wraps(fn)
+    @login_required
+    def wrapper(*args: Any, **kwargs: Any):
+        if not current_tenant().is_owner:
+            raise OwnerOnly()
+        return fn(*args, **kwargs)
+
+    return wrapper

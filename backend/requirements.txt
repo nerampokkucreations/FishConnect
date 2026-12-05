@@ -39,6 +39,9 @@ Deprecated==3.0.1
 wrapt==2.5.2
 ordered-set==4.1.0
 
+# --- Images (upload validation and re-encoding)
+pillow==13.0.0
+
 # --- Configuration
 python-dotenv==1.2.4
 
