@@ -1,0 +1,22 @@
+"""Feature modules.
+
+Each module is a package with the same layout::
+
+    app/modules/<module>/
+        __init__.py   exports `bp` (a Blueprint with the module's url_prefix)
+        routes.py     HTTP only: validate input, call a service, serialize output
+        schemas.py    marshmallow request/response schemas
+        services.py   business logic and transactions
+        models.py     SQLAlchemy models
+
+Business modules (auth, tenants, stalls, catalog, inventory, orders, payments, ...)
+are added in later phases. Register each new blueprint in V1_BLUEPRINTS.
+"""
+
+from app.modules.health import bp as health_bp
+from app.modules.meta import bp as meta_bp
+
+V1_BLUEPRINTS = [
+    health_bp,
+    meta_bp,
+]
