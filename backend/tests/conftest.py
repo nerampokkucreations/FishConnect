@@ -19,6 +19,8 @@ load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
 from app import create_app  # noqa: E402
 from tests.support import register_test_routes  # noqa: E402
 
+pytest_plugins = ["tests.db_fixtures"]
+
 UNREACHABLE_DB_URL = "mysql+pymysql://nobody:nopass@127.0.0.1:1/none?charset=utf8mb4"
 
 

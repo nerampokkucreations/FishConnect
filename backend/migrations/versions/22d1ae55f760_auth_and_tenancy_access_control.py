@@ -1,0 +1,325 @@
+"""auth and tenancy access control
+
+Creates identity, session, tenancy, permission, outbox and audit tables from
+docs/DATABASE_DESIGN.md §5.1-5.3 and §5.11, seeds reference data, and makes
+audit_logs append-only with triggers.
+
+Deviations from the design document (intentional):
+* users.totp_last_step  - last accepted TOTP step, so a code can't be replayed.
+* users.no_show_count_30d / completed_orders_count - added later with the orders module.
+* audit_logs.request_id - VARCHAR(64), because request IDs are up to 64 characters.
+* stalls and tenant_status_history - added with stall onboarding (M01/M02).
+
+Seed data is frozen here on purpose (not imported from application code), so this
+revision always produces the same database.
+
+Revision ID: 22d1ae55f760
+Revises:
+Create Date: 2026-12-05 11:25:24.157831
+
+"""
+from alembic import op
+import sqlalchemy as sa
+from sqlalchemy.dialects import mysql
+
+# revision identifiers, used by Alembic.
+revision = '22d1ae55f760'
+down_revision = None
+branch_labels = None
+depends_on = None
+
+# code, description, owner_only  (SRS §2.2)
+TENANT_PERMISSIONS = [
+    ('stall.profile.manage', 'Edit stall profile, photos, hours, open/closed switch', 0),
+    ('stall.settings.manage', 'Fulfilment, delivery fees, billing and stock policies', 0),
+    ('catalog.manage', 'Create and edit products, grades, preparation options', 0),
+    ('prices.update', 'Set or change daily prices, confirm the price board', 0),
+    ('arrivals.record', 'Record fish arrivals', 0),
+    ('stock.view', 'View stock levels and movements', 0),
+    ('stock.adjust', 'Manual stock adjustments, day-close count', 0),
+    ('wastage.record', 'Record wastage', 0),
+    ('walkin.sell', 'Create walk-in sales at the current price', 0),
+    ('walkin.price_override', 'Override the line price or discount on walk-in sales', 0),
+    ('sales.void', 'Void a walk-in sale (same business day)', 0),
+    ('orders.view', 'View the online order queue and details', 0),
+    ('orders.accept_reject', 'Accept or reject online orders', 0),
+    ('orders.process', 'Move orders through preparation and completion', 0),
+    ('orders.finalize_bill', 'Enter actual weights, finalize, record approval', 0),
+    ('orders.cancel', 'Stall-side cancellation', 0),
+    ('orders.deliver', 'Deliveries: mark delivered or failed, collect payment', 0),
+    ('payments.record', 'Record payments received', 0),
+    ('payments.refund', 'Record refunds', 0),
+    ('customers.view', 'View the stall customer list and history', 0),
+    ('customers.manage', 'Edit customer notes and tags, block or unblock', 0),
+    ('credit.sell', 'Sell on credit to an approved credit customer', 0),
+    ('credit.manage', 'Set credit limits, enable or disable credit, write-offs', 1),
+    ('credit.collect', 'Record credit repayments', 0),
+    ('suppliers.manage', 'Manage suppliers', 0),
+    ('purchases.manage', 'Record purchase bills and supplier payments', 0),
+    ('expenses.manage', 'Record and edit expenses', 0),
+    ('reports.sales.view', 'Sales, stock, wastage and payment reports', 0),
+    ('reports.profit.view', 'Cost, margin and profit reports', 0),
+    ('reviews.reply', 'Reply to customer reviews', 0),
+    ('employees.manage', 'Create and manage employees and permissions', 1),
+    ('subscription.manage', 'View plan and invoices, change plan', 1),
+]
+
+
+def _seed_reference_data():
+    locales = sa.table(
+        'locales',
+        sa.column('code', sa.String), sa.column('name', sa.String),
+        sa.column('is_enabled', sa.Boolean), sa.column('sort_order', sa.SmallInteger),
+    )
+    op.bulk_insert(locales, [
+        {'code': 'en', 'name': 'English', 'is_enabled': True, 'sort_order': 1},
+        {'code': 'ml', 'name': 'മലയാളം', 'is_enabled': True, 'sort_order': 2},
+    ])
+    roles = sa.table(
+        'roles', sa.column('tenant_id', sa.BigInteger), sa.column('code', sa.String),
+        sa.column('name', sa.String),
+    )
+    # System roles (tenant_id NULL). OWNER implicitly holds every TENANT permission;
+    # EMPLOYEE holds only explicit membership_permissions grants.
+    op.bulk_insert(roles, [
+        {'tenant_id': None, 'code': 'OWNER', 'name': 'Owner'},
+        {'tenant_id': None, 'code': 'EMPLOYEE', 'name': 'Employee'},
+    ])
+    permissions = sa.table(
+        'permissions', sa.column('code', sa.String), sa.column('scope', sa.String),
+        sa.column('owner_only', sa.Boolean), sa.column('description', sa.String),
+    )
+    op.bulk_insert(permissions, [
+        {'code': code, 'scope': 'TENANT', 'owner_only': bool(owner_only), 'description': text}
+        for code, text, owner_only in TENANT_PERMISSIONS
+    ])
+
+
+def _create_audit_triggers():
+    for event in ('UPDATE', 'DELETE'):
+        op.execute(
+            f"""
+            CREATE TRIGGER trg_audit_logs_no_{event.lower()}
+            BEFORE {event} ON audit_logs FOR EACH ROW
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'audit_logs is append-only'
+            """
+        )
+
+
+def upgrade():
+    # ### commands auto generated by Alembic - please adjust! ###
+    op.create_table('audit_logs',
+    sa.Column('id', mysql.BIGINT(unsigned=True), autoincrement=True, nullable=False),
+    sa.Column('tenant_id', mysql.BIGINT(unsigned=True), nullable=True),
+    sa.Column('stall_id', mysql.BIGINT(unsigned=True), nullable=True),
+    sa.Column('actor_user_id', mysql.BIGINT(unsigned=True), nullable=True),
+    sa.Column('actor_role', sa.String(length=12), nullable=False),
+    sa.Column('action', sa.String(length=60), nullable=False),
+    sa.Column('entity_type', sa.String(length=40), nullable=False),
+    sa.Column('entity_public_id', mysql.CHAR(charset='ascii', collation='ascii_bin', length=26), nullable=True),
+    sa.Column('entity_id', mysql.BIGINT(unsigned=True), nullable=True),
+    sa.Column('before_data', sa.JSON(), nullable=True),
+    sa.Column('after_data', sa.JSON(), nullable=True),
+    sa.Column('reason', sa.String(length=300), nullable=True),
+    sa.Column('ip_address', sa.VARBINARY(length=16), nullable=True),
+    sa.Column('request_id', mysql.VARCHAR(charset='ascii', length=64), nullable=True),
+    sa.Column('prev_hash', mysql.CHAR(charset='ascii', collation='ascii_bin', length=64), nullable=True),
+    sa.Column('row_hash', mysql.CHAR(charset='ascii', collation='ascii_bin', length=64), nullable=True),
+    sa.Column('created_at', mysql.DATETIME(fsp=6), server_default=sa.text('CURRENT_TIMESTAMP(6)'), nullable=False),
+    sa.PrimaryKeyConstraint('id', name=op.f('pk_audit_logs'))
+    )
+    op.create_index('ix_audit_logs_action_created_at', 'audit_logs', ['action', 'created_at'], unique=False)
+    op.create_index('ix_audit_logs_actor_user_id_created_at', 'audit_logs', ['actor_user_id', 'created_at'], unique=False)
+    op.create_index('ix_audit_logs_entity', 'audit_logs', ['entity_type', 'entity_id', 'created_at'], unique=False)
+    op.create_index('ix_audit_logs_tenant_id_created_at', 'audit_logs', ['tenant_id', 'created_at'], unique=False)
+    op.create_table('locales',
+    sa.Column('code', sa.String(length=8), nullable=False),
+    sa.Column('name', sa.String(length=50), nullable=False),
+    sa.Column('is_enabled', sa.Boolean(), server_default=sa.text('1'), nullable=False),
+    sa.Column('sort_order', sa.SmallInteger(), server_default=sa.text('0'), nullable=False),
+    sa.PrimaryKeyConstraint('code', name=op.f('pk_locales'))
+    )
+    op.create_table('outbox_messages',
+    sa.Column('id', mysql.BIGINT(unsigned=True), autoincrement=True, nullable=False),
+    sa.Column('channel', sa.String(length=10), nullable=False),
+    sa.Column('recipient', sa.String(length=254), nullable=False),
+    sa.Column('template_code', sa.String(length=60), nullable=False),
+    sa.Column('locale', sa.String(length=8), nullable=False),
+    sa.Column('payload', sa.JSON(), nullable=False),
+    sa.Column('dedupe_key', mysql.VARCHAR(charset='ascii', length=120), nullable=False),
+    sa.Column('status', sa.String(length=10), server_default='PENDING', nullable=False),
+    sa.Column('attempts', mysql.TINYINT(unsigned=True), server_default=sa.text('0'), nullable=False),
+    sa.Column('next_attempt_at', mysql.DATETIME(fsp=6), nullable=False),
+    sa.Column('last_error', sa.String(length=500), nullable=True),
+    sa.Column('sent_at', mysql.DATETIME(fsp=6), nullable=True),
+    sa.Column('created_at', mysql.DATETIME(fsp=6), server_default=sa.text('CURRENT_TIMESTAMP(6)'), nullable=False),
+    sa.CheckConstraint("status IN ('PENDING','SENDING','SENT','FAILED')", name=op.f('ck_outbox_messages_status')),
+    sa.PrimaryKeyConstraint('id', name=op.f('pk_outbox_messages')),
+    sa.UniqueConstraint('dedupe_key', name=op.f('uk_outbox_messages_dedupe_key'))
+    )
+    op.create_index('ix_outbox_messages_status_next_attempt_at', 'outbox_messages', ['status', 'next_attempt_at'], unique=False)
+    op.create_table('permissions',
+    sa.Column('id', mysql.SMALLINT(unsigned=True), autoincrement=True, nullable=False),
+    sa.Column('code', sa.String(length=60), nullable=False),
+    sa.Column('scope', sa.String(length=10), nullable=False),
+    sa.Column('owner_only', sa.Boolean(), server_default=sa.text('0'), nullable=False),
+    sa.Column('description', sa.String(length=200), nullable=False),
+    sa.PrimaryKeyConstraint('id', name=op.f('pk_permissions')),
+    sa.UniqueConstraint('code', name=op.f('uk_permissions_code'))
+    )
+    op.create_table('users',
+    sa.Column('id', mysql.BIGINT(unsigned=True), autoincrement=True, nullable=False),
+    sa.Column('public_id', mysql.CHAR(charset='ascii', collation='ascii_bin', length=26), nullable=False),
+    sa.Column('phone_e164', sa.String(length=16), nullable=True),
+    sa.Column('email', sa.String(length=254), nullable=True),
+    sa.Column('username', sa.String(length=64), nullable=True),
+    sa.Column('password_hash', sa.String(length=255), nullable=False),
+    sa.Column('full_name', sa.String(length=120), nullable=False),
+    sa.Column('preferred_locale', sa.String(length=8), server_default='en', nullable=False),
+    sa.Column('platform_role', sa.String(length=16), server_default='CUSTOMER', nullable=False),
+    sa.Column('status', sa.String(length=16), server_default='ACTIVE', nullable=False),
+    sa.Column('phone_verified_at', mysql.DATETIME(fsp=6), nullable=True),
+    sa.Column('email_verified_at', mysql.DATETIME(fsp=6), nullable=True),
+    sa.Column('must_change_password', sa.Boolean(), server_default=sa.text('0'), nullable=False),
+    sa.Column('failed_login_count', mysql.SMALLINT(unsigned=True), server_default=sa.text('0'), nullable=False),
+    sa.Column('locked_until', mysql.DATETIME(fsp=6), nullable=True),
+    sa.Column('last_login_at', mysql.DATETIME(fsp=6), nullable=True),
+    sa.Column('totp_secret_enc', sa.VARBINARY(length=255), nullable=True),
+    sa.Column('totp_last_step', mysql.BIGINT(unsigned=True), nullable=True),
+    sa.Column('terms_version', sa.String(length=20), nullable=True),
+    sa.Column('terms_accepted_at', mysql.DATETIME(fsp=6), nullable=True),
+    sa.Column('anonymized_at', mysql.DATETIME(fsp=6), nullable=True),
+    sa.Column('created_at', mysql.DATETIME(fsp=6), server_default=sa.text('CURRENT_TIMESTAMP(6)'), nullable=False),
+    sa.Column('updated_at', mysql.DATETIME(fsp=6), server_default=sa.text('CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6)'), nullable=False),
+    sa.CheckConstraint("platform_role IN ('CUSTOMER','SUPER_ADMIN','NONE')", name=op.f('ck_users_platform_role')),
+    sa.CheckConstraint("status IN ('ACTIVE','SUSPENDED','DELETED')", name=op.f('ck_users_status')),
+    sa.CheckConstraint('phone_e164 IS NOT NULL OR email IS NOT NULL OR username IS NOT NULL', name=op.f('ck_users_login_id')),
+    sa.ForeignKeyConstraint(['preferred_locale'], ['locales.code'], name=op.f('fk_users_preferred_locale_locales')),
+    sa.PrimaryKeyConstraint('id', name=op.f('pk_users')),
+    sa.UniqueConstraint('email', name=op.f('uk_users_email')),
+    sa.UniqueConstraint('phone_e164', name=op.f('uk_users_phone_e164')),
+    sa.UniqueConstraint('public_id', name=op.f('uk_users_public_id')),
+    sa.UniqueConstraint('username', name=op.f('uk_users_username'))
+    )
+    op.create_table('auth_sessions',
+    sa.Column('id', mysql.BIGINT(unsigned=True), autoincrement=True, nullable=False),
+    sa.Column('user_id', mysql.BIGINT(unsigned=True), nullable=False),
+    sa.Column('family_id', mysql.CHAR(charset='ascii', collation='ascii_bin', length=26), nullable=False),
+    sa.Column('refresh_token_hash', mysql.CHAR(charset='ascii', collation='ascii_bin', length=64), nullable=False),
+    sa.Column('user_agent', sa.String(length=255), nullable=True),
+    sa.Column('ip_address', sa.VARBINARY(length=16), nullable=True),
+    sa.Column('created_at', mysql.DATETIME(fsp=6), server_default=sa.text('CURRENT_TIMESTAMP(6)'), nullable=False),
+    sa.Column('last_used_at', mysql.DATETIME(fsp=6), nullable=True),
+    sa.Column('expires_at', mysql.DATETIME(fsp=6), nullable=False),
+    sa.Column('revoked_at', mysql.DATETIME(fsp=6), nullable=True),
+    sa.Column('revoked_reason', sa.String(length=40), nullable=True),
+    sa.ForeignKeyConstraint(['user_id'], ['users.id'], name=op.f('fk_auth_sessions_user_id_users')),
+    sa.PrimaryKeyConstraint('id', name=op.f('pk_auth_sessions')),
+    sa.UniqueConstraint('refresh_token_hash', name=op.f('uk_auth_sessions_refresh_token_hash'))
+    )
+    op.create_index('ix_auth_sessions_family_id', 'auth_sessions', ['family_id'], unique=False)
+    op.create_index('ix_auth_sessions_user_id_revoked_at', 'auth_sessions', ['user_id', 'revoked_at'], unique=False)
+    op.create_table('auth_tokens',
+    sa.Column('id', mysql.BIGINT(unsigned=True), autoincrement=True, nullable=False),
+    sa.Column('user_id', mysql.BIGINT(unsigned=True), nullable=False),
+    sa.Column('purpose', sa.String(length=20), nullable=False),
+    sa.Column('token_hash', mysql.CHAR(charset='ascii', collation='ascii_bin', length=64), nullable=False),
+    sa.Column('expires_at', mysql.DATETIME(fsp=6), nullable=False),
+    sa.Column('used_at', mysql.DATETIME(fsp=6), nullable=True),
+    sa.Column('created_at', mysql.DATETIME(fsp=6), server_default=sa.text('CURRENT_TIMESTAMP(6)'), nullable=False),
+    sa.CheckConstraint("purpose IN ('EMAIL_VERIFY','PASSWORD_RESET','PHONE_OTP','INVITE')", name=op.f('ck_auth_tokens_purpose')),
+    sa.ForeignKeyConstraint(['user_id'], ['users.id'], name=op.f('fk_auth_tokens_user_id_users')),
+    sa.PrimaryKeyConstraint('id', name=op.f('pk_auth_tokens')),
+    sa.UniqueConstraint('purpose', 'token_hash', name=op.f('uk_auth_tokens_purpose_token_hash'))
+    )
+    op.create_index('ix_auth_tokens_user_id_purpose', 'auth_tokens', ['user_id', 'purpose'], unique=False)
+    op.create_table('tenants',
+    sa.Column('id', mysql.BIGINT(unsigned=True), autoincrement=True, nullable=False),
+    sa.Column('public_id', mysql.CHAR(charset='ascii', collation='ascii_bin', length=26), nullable=False),
+    sa.Column('legal_name', sa.String(length=150), nullable=False),
+    sa.Column('status', sa.String(length=20), server_default='DRAFT', nullable=False),
+    sa.Column('plan_code', sa.String(length=30), server_default='PILOT', nullable=False),
+    sa.Column('gstin', sa.CHAR(length=15), nullable=True),
+    sa.Column('submitted_at', mysql.DATETIME(fsp=6), nullable=True),
+    sa.Column('approved_at', mysql.DATETIME(fsp=6), nullable=True),
+    sa.Column('suspended_at', mysql.DATETIME(fsp=6), nullable=True),
+    sa.Column('created_by', mysql.BIGINT(unsigned=True), nullable=False),
+    sa.Column('created_at', mysql.DATETIME(fsp=6), server_default=sa.text('CURRENT_TIMESTAMP(6)'), nullable=False),
+    sa.Column('updated_at', mysql.DATETIME(fsp=6), server_default=sa.text('CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6)'), nullable=False),
+    sa.CheckConstraint("status IN ('DRAFT','PENDING_APPROVAL','CHANGES_REQUESTED','ACTIVE','REJECTED','SUSPENDED','CLOSED')", name=op.f('ck_tenants_status')),
+    sa.ForeignKeyConstraint(['created_by'], ['users.id'], name=op.f('fk_tenants_created_by_users')),
+    sa.PrimaryKeyConstraint('id', name=op.f('pk_tenants')),
+    sa.UniqueConstraint('public_id', name=op.f('uk_tenants_public_id'))
+    )
+    op.create_index('ix_tenants_status', 'tenants', ['status'], unique=False)
+    op.create_table('roles',
+    sa.Column('id', mysql.INTEGER(unsigned=True), autoincrement=True, nullable=False),
+    sa.Column('tenant_id', mysql.BIGINT(unsigned=True), nullable=True),
+    sa.Column('code', sa.String(length=40), nullable=False),
+    sa.Column('name', sa.String(length=80), nullable=False),
+    sa.Column('tenant_key', mysql.BIGINT(unsigned=True), sa.Computed('IFNULL(tenant_id, 0)', persisted=True), nullable=True),
+    sa.ForeignKeyConstraint(['tenant_id'], ['tenants.id'], name=op.f('fk_roles_tenant_id_tenants')),
+    sa.PrimaryKeyConstraint('id', name=op.f('pk_roles')),
+    sa.UniqueConstraint('tenant_key', 'code', name='uk_roles_tenant_key_code')
+    )
+    op.create_table('role_permissions',
+    sa.Column('role_id', mysql.INTEGER(unsigned=True), nullable=False),
+    sa.Column('permission_id', mysql.SMALLINT(unsigned=True), nullable=False),
+    sa.ForeignKeyConstraint(['permission_id'], ['permissions.id'], name=op.f('fk_role_permissions_permission_id_permissions')),
+    sa.ForeignKeyConstraint(['role_id'], ['roles.id'], name=op.f('fk_role_permissions_role_id_roles')),
+    sa.PrimaryKeyConstraint('role_id', 'permission_id', name=op.f('pk_role_permissions'))
+    )
+    op.create_table('tenant_memberships',
+    sa.Column('id', mysql.BIGINT(unsigned=True), autoincrement=True, nullable=False),
+    sa.Column('public_id', mysql.CHAR(charset='ascii', collation='ascii_bin', length=26), nullable=False),
+    sa.Column('tenant_id', mysql.BIGINT(unsigned=True), nullable=False),
+    sa.Column('user_id', mysql.BIGINT(unsigned=True), nullable=False),
+    sa.Column('role_id', mysql.INTEGER(unsigned=True), nullable=False),
+    sa.Column('status', sa.String(length=12), server_default='ACTIVE', nullable=False),
+    sa.Column('created_by', mysql.BIGINT(unsigned=True), nullable=False),
+    sa.Column('created_at', mysql.DATETIME(fsp=6), server_default=sa.text('CURRENT_TIMESTAMP(6)'), nullable=False),
+    sa.Column('updated_at', mysql.DATETIME(fsp=6), server_default=sa.text('CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6)'), nullable=False),
+    sa.CheckConstraint("status IN ('ACTIVE','INACTIVE','INVITED')", name=op.f('ck_tenant_memberships_status')),
+    sa.ForeignKeyConstraint(['created_by'], ['users.id'], name=op.f('fk_tenant_memberships_created_by_users')),
+    sa.ForeignKeyConstraint(['role_id'], ['roles.id'], name=op.f('fk_tenant_memberships_role_id_roles')),
+    sa.ForeignKeyConstraint(['tenant_id'], ['tenants.id'], name=op.f('fk_tenant_memberships_tenant_id_tenants')),
+    sa.ForeignKeyConstraint(['user_id'], ['users.id'], name=op.f('fk_tenant_memberships_user_id_users')),
+    sa.PrimaryKeyConstraint('id', name=op.f('pk_tenant_memberships')),
+    sa.UniqueConstraint('public_id', name=op.f('uk_tenant_memberships_public_id')),
+    sa.UniqueConstraint('tenant_id', 'id', name=op.f('uk_tenant_memberships_tenant_id_id')),
+    sa.UniqueConstraint('tenant_id', 'user_id', name=op.f('uk_tenant_memberships_tenant_id_user_id'))
+    )
+    op.create_index('ix_tenant_memberships_user_id_status', 'tenant_memberships', ['user_id', 'status'], unique=False)
+    op.create_table('membership_permissions',
+    sa.Column('tenant_id', mysql.BIGINT(unsigned=True), nullable=False),
+    sa.Column('membership_id', mysql.BIGINT(unsigned=True), nullable=False),
+    sa.Column('permission_id', mysql.SMALLINT(unsigned=True), nullable=False),
+    sa.Column('granted_by', mysql.BIGINT(unsigned=True), nullable=False),
+    sa.Column('granted_at', mysql.DATETIME(fsp=6), server_default=sa.text('CURRENT_TIMESTAMP(6)'), nullable=False),
+    sa.ForeignKeyConstraint(['granted_by'], ['users.id'], name=op.f('fk_membership_permissions_granted_by_users')),
+    sa.ForeignKeyConstraint(['permission_id'], ['permissions.id'], name=op.f('fk_membership_permissions_permission_id_permissions')),
+    sa.ForeignKeyConstraint(['tenant_id', 'membership_id'], ['tenant_memberships.tenant_id', 'tenant_memberships.id'], name=op.f('fk_membership_permissions_tenant_id_membership_id_tenant_memberships')),
+    sa.PrimaryKeyConstraint('membership_id', 'permission_id', name=op.f('pk_membership_permissions'))
+    )
+    # ### end Alembic commands ###
+    _seed_reference_data()
+    _create_audit_triggers()
+
+
+def downgrade():
+    op.execute("DROP TRIGGER IF EXISTS trg_audit_logs_no_update")
+    op.execute("DROP TRIGGER IF EXISTS trg_audit_logs_no_delete")
+    # ### commands auto generated by Alembic - please adjust! ###
+    op.drop_table('membership_permissions')
+    op.drop_table('tenant_memberships')
+    op.drop_table('role_permissions')
+    op.drop_table('roles')
+    op.drop_table('tenants')
+    op.drop_table('auth_tokens')
+    op.drop_table('auth_sessions')
+    op.drop_table('users')
+    op.drop_table('permissions')
+    op.drop_table('outbox_messages')
+    op.drop_table('locales')
+    op.drop_table('audit_logs')
+    # ### end Alembic commands ###

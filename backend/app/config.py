@@ -68,6 +68,32 @@ class BaseConfig:
     # CORS: explicit allow-list only. Empty list = CORS disabled (same-origin via Nginx).
     CORS_ORIGINS: ClassVar[tuple[str, ...]] = ()  # resolved from env in load()
 
+    # Authentication (see README "Authentication and authorization")
+    ACCESS_TOKEN_TTL_S = _env_int("ACCESS_TOKEN_TTL_S", 15 * 60)
+    REFRESH_TOKEN_TTL_S = _env_int("REFRESH_TOKEN_TTL_S", 30 * 24 * 3600)
+    ADMIN_SESSION_TTL_S = _env_int("ADMIN_SESSION_TTL_S", 8 * 3600)
+    REFRESH_REUSE_GRACE_S = 10  # a concurrent refresh from two tabs is not treated as theft
+    AUTH_COOKIE_SECURE = False  # always True in production (HTTPS only)
+    PASSWORD_RESET_TTL_S = 30 * 60
+    EMAIL_VERIFY_TTL_S = 24 * 3600
+    LOGIN_MAX_FAILURES = 5
+    LOGIN_LOCK_MINUTES = 15
+    # Argon2id cost. OWASP minimum is m=19 MiB, t=2, p=1; we use more.
+    ARGON2_TIME_COST = 3
+    ARGON2_MEMORY_KIB = 64 * 1024
+    ARGON2_PARALLELISM = 1
+    # Optional Fernet key for TOTP secrets. If empty, a key is derived from SECRET_KEY.
+    TOTP_ENCRYPTION_KEY: str | None = None
+    TOTP_ISSUER = "FishConnect"
+    FRONTEND_BASE_URL = "http://localhost:5173"
+    # Number of reverse proxies (Nginx) in front of the app, used to find the client IP.
+    TRUSTED_PROXY_COUNT = 0
+
+    # Rate limiting (Flask-Limiter). memory:// is per process: use Redis with >1 worker.
+    RATELIMIT_ENABLED = True
+    RATELIMIT_STORAGE_URI = "memory://"
+    RATELIMIT_HEADERS_ENABLED = True
+
     @classmethod
     def engine_options(cls) -> dict:
         """SQLAlchemy engine options for MySQL 8 (PyMySQL driver)."""
@@ -97,6 +123,10 @@ class BaseConfig:
         cfg["LOG_LEVEL"] = _env("LOG_LEVEL", cls.LOG_LEVEL)
         cfg["LOG_FORMAT"] = _env("LOG_FORMAT", cls.LOG_FORMAT)
         cfg["CORS_ORIGINS"] = _env_list("CORS_ORIGINS")
+        cfg["TOTP_ENCRYPTION_KEY"] = _env("TOTP_ENCRYPTION_KEY")
+        cfg["FRONTEND_BASE_URL"] = _env("FRONTEND_BASE_URL", cls.FRONTEND_BASE_URL)
+        cfg["TRUSTED_PROXY_COUNT"] = _env_int("TRUSTED_PROXY_COUNT", cls.TRUSTED_PROXY_COUNT)
+        cfg["RATELIMIT_STORAGE_URI"] = _env("RATELIMIT_STORAGE_URI", cls.RATELIMIT_STORAGE_URI)
         cls.validate(cfg)
         return cfg
 
@@ -135,6 +165,10 @@ class TestingConfig(BaseConfig):
     ENV_NAME = "testing"
     TESTING = True
     LOG_LEVEL = "WARNING"
+    # Fast hashing in tests only. Rate limiting is enabled by the tests that need it.
+    ARGON2_TIME_COST = 1
+    ARGON2_MEMORY_KIB = 8
+    RATELIMIT_ENABLED = False
 
     @classmethod
     def database_url(cls) -> str | None:
@@ -170,6 +204,9 @@ class ProductionConfig(BaseConfig):
         cfg["SESSION_COOKIE_SECURE"] = True
         cfg["SESSION_COOKIE_HTTPONLY"] = True
         cfg["SESSION_COOKIE_SAMESITE"] = "Lax"
+        cfg["AUTH_COOKIE_SECURE"] = True
+        if not cfg["FRONTEND_BASE_URL"].startswith("https://"):
+            raise ConfigError("FRONTEND_BASE_URL must use https:// in production")
         cfg["PROPAGATE_EXCEPTIONS"] = False
 
 

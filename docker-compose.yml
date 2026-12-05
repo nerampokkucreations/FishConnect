@@ -17,6 +17,8 @@ services:
       - --default-time-zone=+00:00
       - --transaction-isolation=READ-COMMITTED
       - --sql-mode=STRICT_ALL_TABLES,NO_ZERO_DATE,NO_ZERO_IN_DATE,ERROR_FOR_DIVISION_BY_ZERO,ONLY_FULL_GROUP_BY
+      # Lets the (non-SUPER) app user create the append-only audit triggers in migrations.
+      - --log-bin-trust-function-creators=1
     ports:
       - "127.0.0.1:${MYSQL_HOST_PORT:-3306}:3306"   # bound to localhost only
     volumes:

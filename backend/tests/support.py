@@ -7,6 +7,8 @@ from marshmallow import fields, validate
 
 from app.core.errors import BusinessRuleViolation
 from app.core.validation import BaseSchema, validate_json, validate_query
+from app.modules.auth.access import customer_required
+from app.modules.tenancy.access import current_tenant, require_tenant_permission
 
 
 class EchoSchema(BaseSchema):
@@ -43,5 +45,26 @@ def register_test_routes(app: Flask) -> None:
             code="INSUFFICIENT_STOCK",
             details={"available_g": 800},
         )
+
+    # Stand-ins for future business endpoints, guarded exactly as the real ones will be.
+    @bp.get("/tenant/orders")
+    @require_tenant_permission("orders.view")
+    def tenant_orders():
+        return jsonify({"tenant_id": current_tenant().tenant_public_id})
+
+    @bp.post("/tenant/orders/accept")
+    @require_tenant_permission("orders.accept_reject")
+    def tenant_accept_order():
+        return jsonify({"accepted": True})
+
+    @bp.post("/tenant/profile")
+    @require_tenant_permission("stall.profile.manage")
+    def tenant_profile():
+        return jsonify({"saved": True})
+
+    @bp.get("/customer/orders")
+    @customer_required
+    def customer_orders():
+        return jsonify({"orders": []})
 
     app.register_blueprint(bp)

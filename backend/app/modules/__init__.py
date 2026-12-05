@@ -13,10 +13,16 @@ Business modules (auth, tenants, stalls, catalog, inventory, orders, payments, .
 are added in later phases. Register each new blueprint in V1_BLUEPRINTS.
 """
 
+from app.modules.admin import bp as admin_bp
+from app.modules.auth import bp as auth_bp
 from app.modules.health import bp as health_bp
 from app.modules.meta import bp as meta_bp
+from app.modules.tenancy import bp as stall_bp
 
 V1_BLUEPRINTS = [
     health_bp,
     meta_bp,
+    auth_bp,
+    stall_bp,
+    admin_bp,
 ]

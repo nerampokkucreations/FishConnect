@@ -57,10 +57,21 @@ def test_production_app_with_valid_config(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", VALID_DB)
     monkeypatch.setenv("SECRET_KEY", STRONG_SECRET)
     monkeypatch.setenv("CORS_ORIGINS", "https://app.fishconnect.example")
+    monkeypatch.setenv("FRONTEND_BASE_URL", "https://app.fishconnect.example")
     app = create_app("production")
     assert app.debug is False
     assert app.config["SESSION_COOKIE_SECURE"] is True
     assert app.config["SQLALCHEMY_ENGINE_OPTIONS"]["isolation_level"] == "READ COMMITTED"
+    assert app.config["AUTH_COOKIE_SECURE"] is True
+
+
+def test_production_requires_https_frontend_url(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", VALID_DB)
+    monkeypatch.setenv("SECRET_KEY", STRONG_SECRET)
+    monkeypatch.setenv("CORS_ORIGINS", "https://app.fishconnect.example")
+    monkeypatch.setenv("FRONTEND_BASE_URL", "http://app.fishconnect.example")
+    with pytest.raises(ConfigError, match="FRONTEND_BASE_URL"):
+        get_config("production")
 
 
 def test_credentials_are_not_hardcoded(monkeypatch):
