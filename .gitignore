@@ -1,0 +1,53 @@
+# ---------- Secrets & environment (NEVER commit) ----------
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+credentials*.json
+infra/**/prod*.env
+backups/
+*.sql.gz
+*.sql.gz.age
+*.dump
+
+# ---------- Python ----------
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+*.egg-info/
+instance/
+
+# ---------- Node / frontend ----------
+node_modules/
+dist/
+coverage/
+playwright-report/
+test-results/
+*.local
+
+# ---------- Uploads / runtime data ----------
+uploads/
+media/
+logs/
+*.log
+
+# ---------- OS / editor ----------
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+
+# ---------- Claude Code local settings ----------
+.claude/settings.local.json
