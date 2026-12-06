@@ -11,6 +11,7 @@ from app.modules.catalog.models import (
     ProductTranslation,
     SpeciesSearchTerm,
 )
+from app.modules.customers.models import CreditAccount, CreditTransaction, StallCustomer
 from app.modules.images.models import Media
 from app.modules.inventory.models import (
     InventoryBatch,
@@ -29,6 +30,7 @@ from app.modules.pricing.models import (
     ProductPrice,
 )
 from app.modules.purchasing.models import Purchase, PurchaseCharge, PurchaseItem, Supplier
+from app.modules.sales.models import DocumentSequence, Payment, WalkinSale, WalkinSaleItem
 from app.modules.stalls.models import (
     DeliveryFeeBand,
     District,
@@ -54,9 +56,12 @@ __all__ = [
     "AuthToken",
     "Category",
     "CategoryTranslation",
+    "CreditAccount",
+    "CreditTransaction",
     "DailyPriceConfirmation",
     "DeliveryFeeBand",
     "District",
+    "DocumentSequence",
     "FishSpecies",
     "FishSpeciesTranslation",
     "InventoryBatch",
@@ -64,6 +69,7 @@ __all__ = [
     "Media",
     "MembershipPermission",
     "OutboxMessage",
+    "Payment",
     "Permission",
     "PreparationStyle",
     "PreparationStyleTranslation",
@@ -78,6 +84,7 @@ __all__ = [
     "Role",
     "SpeciesSearchTerm",
     "Stall",
+    "StallCustomer",
     "StallHours",
     "StallPhoto",
     "StallTranslation",
@@ -91,6 +98,8 @@ __all__ = [
     "TenantMembership",
     "TenantStatusHistory",
     "User",
+    "WalkinSale",
+    "WalkinSaleItem",
     "WastageEntry",
     "role_permissions",
 ]

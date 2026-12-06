@@ -120,6 +120,11 @@ class Stall(db.Model):
     accepts_upi: Mapped[bool] = mapped_column(
         sa.Boolean, nullable=False, default=True, server_default=sa.text("1")
     )
+    # Design D2: counter staff may add stock missing from the system during a walk-in
+    # sale (flagged for owner review). Off: only staff with stock.adjust can.
+    allow_unrecorded_stock_add: Mapped[bool] = mapped_column(
+        sa.Boolean, nullable=False, default=True, server_default=sa.text("1")
+    )
     created_at = created_at_column()
     updated_at = updated_at_column()
 

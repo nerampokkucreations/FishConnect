@@ -166,6 +166,8 @@ backend/
 │       ├── catalog/           /api/v1/admin/catalog, /api/v1/stall/products, /api/v1/catalog
 │       ├── purchasing/        /api/v1/stall/suppliers, /api/v1/stall/purchases
 │       ├── inventory/         /api/v1/stall/stock: batches, levels, ledger, adjustments, wastage, reservations
+│       ├── customers/         /api/v1/stall/customers, /api/v1/stall/credit: customers and credit
+│       ├── sales/             /api/v1/stall/sales: walk-in sales, payments, receipts, daily summary
 │       └── platform/          audit log + notification outbox
 ├── migrations/                Alembic environment + revisions
 ├── tests/
@@ -620,12 +622,92 @@ Example: ₹240/kg with curry cut at ₹30/kg and a 65% yield, 1 kg ordered, ₹
 
 ### Not yet included
 
-- Orders and walk-in sales themselves (M11, M12). They will store the estimate `snapshot` on each line and call `billing.finalize_line` / `billing.settle` at weighing.
+- Online orders (M12). They will store the estimate `snapshot` on each line and call `billing.finalize_line` / `billing.settle` at weighing. Walk-in sales are in section 15.
 - The customer-approval flow for over-maximum bills.
 - Delivery fees in the estimate (`delivery_fee` is `null` until orders compute it from the address).
 - Per-stall price caps, and price alerts to customers.
 
-## 15. Adding a module (next phases)
+## 15. Customers, walk-in sales and credit
+
+Every row in these modules carries `tenant_id` and `stall_id`, and composite foreign keys tie customers, sales, items, payments and credit entries to the same stall. The stall always comes from the server-side tenant context, never from the request. Another stall's customer or sale is answered with `CUSTOMER_NOT_FOUND` / `SALE_NOT_FOUND` (404).
+
+### Customers (`/api/v1/stall/customers`)
+
+- **Profile.** Each customer has:
+  - `name`
+  - `phone`, normalised to E.164 and unique within the stall (`CUSTOMER_DUPLICATE`, 409, with the existing customer)
+  - `customer_type`: `HOUSEHOLD`, `HOTEL`, `RESTAURANT`, `CATERER`, `RETAILER` or `OTHER`
+  - an address: `address_line`, `landmark`, `locality`, `pincode`
+  - `notes` (up to 500 characters) and `tags`
+  - The phone is optional, but credit needs one.
+- **Status.** `ACTIVE`, `BLOCKED` (a reason is required) or `INACTIVE` (archived).
+  - `POST /{id}/block`, `/unblock`, `/deactivate`, `/activate` (a JSON body, `{}` or with a `reason`). Any other change gives `CUSTOMER_STATUS_INVALID`.
+  - An archived customer can't be put on a sale (`CUSTOMER_INACTIVE`).
+  - A blocked customer can still buy for cash or UPI, but not on credit (`CUSTOMER_BLOCKED`).
+- **Purchase history.** `GET /{id}/history` lists the customer's sales with their items, newest first, and the stats (`sales_count`, `total_spend`, `credit_sales_total`, `last_visit_at`). Voided sales are left out of the stats, and shown only with `include_voided=true`.
+- **Search.** `GET ?q=` matches the name or at least 3 digits of the phone. Filters: `status`, `customer_type`, `has_credit`, `limit`, `offset`.
+- Every create, update and status change is audited.
+
+### Walk-in sales (`/api/v1/stall/sales`)
+
+- **A sale** has 1–50 lines and 1–4 payments, one per method: `CASH` (with an optional `tendered` amount for change), `UPI_DIRECT` (optional 12-digit `upi_utr`), `BANK`, or `CREDIT` (needs a customer).
+- **Lines.** `quantity` is grams for weighed products or pieces for counted ones; `net_weight_g` is required for NET-basis products, and `pieces` for per-piece charges on weighed fish. The price comes from the server: the current price and the cleaning option's charge (`preparation`, default option otherwise). Line = quantity × price + cleaning charge; the bill is rounded to the rupee and the rounding is stored.
+- **Prices not confirmed today** can still be sold, with the warning `PRICE_NOT_CONFIRMED_TODAY`. A product not sold at the counter gives `PRODUCT_NOT_AVAILABLE`.
+- **Discounts (BR-M11-4).**
+  - A lower `unit_price` on a line or a `discount_amount` on the bill needs `walkin.price_override` and a reason.
+  - A discount above `WALKIN_DISCOUNT_OWNER_PCT` (30%) is owner-only (`OVERRIDE_NOT_PERMITTED`, 403).
+  - A price above the list price is refused. Every discount is audited (`sale.discount_given`).
+- **Payments** must add up to the rounded total, otherwise `PAYMENT_MISMATCH` (with total, paid and difference).
+- **Stock.** The sale takes stock out of the ledger (FIFO batches) in the same transaction. When stock is short the sale is refused with `INSUFFICIENT_STOCK` and the `shortfalls`. Resending with `add_missing_stock: true` first records the missing quantity as unrecorded stock (`UNRECORDED_ARRIVAL`, audited as `stock.unrecorded_added`). That is allowed for the owner, for `stock.adjust`, or when the stall setting `allow_unrecorded_stock_add` is on (the default); otherwise `UNRECORDED_STOCK_NOT_PERMITTED`.
+- **Duplicate submissions (BR-M11-8).** Each sale carries a `client_txn_id` (UUID). Sending it again returns the first sale with `duplicate: true` (200), even when the repeats arrive at the same moment. The same id with a different body gives `IDEMPOTENCY_KEY_REUSED`.
+- **Receipt numbers** are `W/{financial year}/{000001}` per stall, gapless: the number is taken last in the transaction, from a row-locked counter.
+- **Void (BR-M11-6).** `POST /{id}/void` with a reason, same business day only (`VOID_WINDOW_CLOSED`), `sales.void` permission. It puts the stock back, voids the payments and reverses any credit.
+- **Daily sales.** `GET /daily-summary?date=` gives the sale count, totals, discounts, rounding, credit sales, voids, payments by method, credit collected by method, cash in hand, and totals per staff member and per product.
+
+| Endpoint | Access |
+|---|---|
+| `POST` a sale | `walkin.sell` (`credit.sell` or owner for credit) |
+| `GET` (`date_from`, `date_to`, `status`, `customer`, `receipt_number`, `limit`, `offset`), `GET /{id}` | `walkin.sell`, `sales.void` or `reports.sales.view` |
+| `POST /{id}/void` | `sales.void` |
+| `GET /daily-summary` | `walkin.sell` or `reports.sales.view` |
+| `GET /settings` / `PUT /settings` | `stall.settings.manage` or `walkin.sell` / `stall.settings.manage` |
+
+### Customer credit
+
+- **Optional, per customer.** `POST /customers/{id}/credit` with `credit_limit` (up to `CREDIT_LIMIT_MAX`), `settlement_cycle` (`WEEKLY`, `FORTNIGHTLY`, `MONTHLY` or `NONE`) and `grace_days` (default 7). `PATCH` changes them or the status: `SUSPENDED`, `ACTIVE`, or `CLOSED` (only at a zero balance, `CREDIT_BALANCE_NOT_ZERO`).
+- **Ledger.** `credit_transactions` is append-only: MySQL triggers refuse UPDATE and DELETE. Each entry is a `SALE`, `REPAYMENT`, `WRITE_OFF` or `REVERSAL` with the balance after it. The account's cached balance always equals the sum of its entries.
+- **Credit sales.** The `CREDIT` part of a sale is charged to the account. A sale can be part cash, part credit.
+  - Over the limit: `CREDIT_LIMIT_EXCEEDED` (limit, balance, available, requested). The owner, or `credit.manage`, can override with `credit_override_reason`; others get `CREDIT_OVERRIDE_NOT_PERMITTED`. Overrides are audited.
+  - Overdue (oldest unpaid sale + cycle + grace days before today): `CREDIT_OVERDUE_BLOCKED` until it is paid.
+  - Suspended or closed accounts: `CREDIT_SUSPENDED`.
+- **Repayments.** `POST /customers/{id}/credit/repayments` (`credit.collect`) with `client_txn_id`, `amount`, `method`, optional UTR, reference and `payment_date` (up to `CREDIT_REPAYMENT_BACKDATE_DAYS`, 30, back). Repeats are idempotent. Up to `CREDIT_ADVANCE_MAX` (₹10,000) more than the balance is kept as an advance (`ADVANCE_RECORDED` warning); more gives `REPAYMENT_EXCEEDS_BALANCE`.
+- **Write-offs** (`credit.manage`) up to the balance, with a reason.
+- **Outstanding and aging.** Repayments settle the oldest sales first (FIFO). The account summary gives the balance, available credit, advance, oldest unpaid date, due date, overdue flag and aging buckets 0-7, 8-30, 31-60 and 60+ days.
+- **Statements.** `GET /customers/{id}/credit/statement?date_from=&date_to=` gives the stall and customer details, the opening balance, each entry with a running balance, totals by type and the closing balance.
+- **Receivables.** `GET /api/v1/stall/credit/accounts` lists every credit account with totals (balance, overdue, advances) and stall-wide aging.
+
+| Endpoint (under `/api/v1/stall/customers/{id}/credit`) | Access |
+|---|---|
+| `POST`, `PATCH`, `POST /write-offs` | `credit.manage` (owner-only permission) |
+| `POST /repayments` | `credit.collect` |
+| `GET /transactions` | `customers.view`, `credit.manage`, `credit.collect` or `credit.sell` |
+| `GET /statement` | `customers.view`, `credit.manage` or `credit.collect` |
+
+### Tests
+
+- `tests/unit/test_sales_units.py`: AC-M11-1, line pricing and rounding, discounts, receipt numbers, AC-M14-2 FIFO aging, overdue rules and schemas.
+- `tests/integration/test_customers.py`: profiles, duplicates, notes and address, status, search, purchase history, permissions and stall isolation.
+- `tests/integration/test_walkin_sales.py`: AC-M11-1 to AC-M11-5, split payments, discounts and permissions, missing stock, receipts, voids, daily summary and stall isolation.
+- `tests/integration/test_credit.py`: AC-M14-1 and AC-M14-3, overdue blocking, repayments and advances, ledger, statement, receivables, write-offs, the immutable ledger and isolation.
+- `tests/integration/test_sales_concurrency.py`: simultaneous duplicate submissions, last-stock sales, receipt numbering and credit-limit races.
+
+### Not yet included
+
+- Online orders (M12): `payments` has no order link yet, and online customers are not linked to stall customers.
+- Printed or PDF receipts and statements, and SMS/WhatsApp statement delivery.
+- A paid payment gateway (not integrated without approval).
+
+## 16. Adding a module (next phases)
 
 1. Create `app/modules/<name>/` with `__init__.py` (exporting `bp`), `routes.py`, `schemas.py`, `services.py` and `models.py`.
 2. Add `bp` to `V1_BLUEPRINTS` in `app/modules/__init__.py`.

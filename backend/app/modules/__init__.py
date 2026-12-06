@@ -18,6 +18,7 @@ from app.modules.auth import bp as auth_bp
 from app.modules.catalog.routes import admin_bp as catalog_admin_bp
 from app.modules.catalog.routes import public_bp as catalog_public_bp
 from app.modules.catalog.routes import stall_bp as catalog_stall_bp
+from app.modules.customers.routes import credit_bp, customers_bp
 from app.modules.health import bp as health_bp
 from app.modules.images.routes import bp as images_bp
 from app.modules.inventory.routes import bp as stock_bp
@@ -28,6 +29,7 @@ from app.modules.pricing.routes import prices_bp
 from app.modules.pricing.routes import public_bp as public_prices_bp
 from app.modules.pricing.routes import public_styles_bp as preparation_styles_public_bp
 from app.modules.purchasing.routes import purchases_bp, suppliers_bp
+from app.modules.sales.routes import sales_bp
 from app.modules.stalls.public_routes import bp as public_stalls_bp
 from app.modules.stalls.routes import bp as stall_profile_bp
 from app.modules.tenancy import bp as stall_bp
@@ -47,6 +49,9 @@ V1_BLUEPRINTS = [
     stock_bp,
     product_preparations_bp,
     prices_bp,
+    customers_bp,
+    credit_bp,
+    sales_bp,
     public_prices_bp,
     preparation_styles_public_bp,
     admin_bp,

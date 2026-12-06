@@ -106,6 +106,11 @@ class BaseConfig:
     BILL_TOLERANCE_PCT = 10  # approved maximum = estimate + 10% on weighed lines
     BILL_TOLERANCE_MAX_PCT = 15  # platform cap on the tolerance
     YIELD_WARNING_POINTS = 15  # actual yield this far from expected needs a check
+    WALKIN_DISCOUNT_OWNER_PCT = 30  # BR-M11-4: bigger line/bill discounts need the owner
+    CREDIT_LIMIT_MAX = 1_000_000  # BR-M14 validation: limit 0 - Rs 10,00,000
+    CREDIT_ADVANCE_MAX = 10_000  # a repayment may exceed the balance by this much
+    CREDIT_DEFAULT_GRACE_DAYS = 7  # BR-M14-3: overdue = past cycle + grace days
+    CREDIT_REPAYMENT_BACKDATE_DAYS = 30  # a repayment's date is at most this far back
 
     # Rate limiting (Flask-Limiter). memory:// is per process: use Redis with >1 worker.
     RATELIMIT_ENABLED = True
