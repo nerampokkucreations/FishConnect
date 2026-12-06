@@ -21,6 +21,13 @@ from app.modules.inventory.models import (
     WastageEntry,
 )
 from app.modules.platform.models import AuditLog, OutboxMessage
+from app.modules.pricing.models import (
+    DailyPriceConfirmation,
+    PreparationStyle,
+    PreparationStyleTranslation,
+    ProductPreparation,
+    ProductPrice,
+)
 from app.modules.purchasing.models import Purchase, PurchaseCharge, PurchaseItem, Supplier
 from app.modules.stalls.models import (
     DeliveryFeeBand,
@@ -47,6 +54,7 @@ __all__ = [
     "AuthToken",
     "Category",
     "CategoryTranslation",
+    "DailyPriceConfirmation",
     "DeliveryFeeBand",
     "District",
     "FishSpecies",
@@ -57,8 +65,12 @@ __all__ = [
     "MembershipPermission",
     "OutboxMessage",
     "Permission",
+    "PreparationStyle",
+    "PreparationStyleTranslation",
     "Product",
     "ProductPhoto",
+    "ProductPreparation",
+    "ProductPrice",
     "ProductTranslation",
     "Purchase",
     "PurchaseCharge",

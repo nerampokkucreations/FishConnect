@@ -49,6 +49,7 @@ from app.modules.images.models import Media
 from app.modules.images.services import store_tenant_image
 from app.modules.images.storage import get_storage
 from app.modules.platform.audit import write_audit
+from app.modules.pricing.models import ProductPreparation
 from app.modules.stalls.models import Stall
 from app.modules.stalls.services import get_stall
 from app.modules.tenancy.access import TenantContext
@@ -145,13 +146,30 @@ def _from_stock_units(value: int | None, unit: str) -> Decimal | None:
     return Decimal(value) / 1000 if unit == StockUnit.GRAMS else Decimal(value)
 
 
-def _resolve(state: dict) -> dict:
+def _net_ready(product_id: int | None) -> bool:
+    """BR-M04-5: a NET-basis product needs an active preparation option with yield
+    below 100% (configured under /stall/products/<id>/preparations)."""
+    if product_id is None:
+        return False
+    return (
+        db.session.execute(
+            select(ProductPreparation.id).where(
+                ProductPreparation.product_id == product_id,
+                ProductPreparation.is_active.is_(True),
+                ProductPreparation.expected_yield_pct < 100,
+            )
+        ).first()
+        is not None
+    )
+
+
+def _resolve(state: dict, product_id: int | None = None) -> dict:
     """Validate a complete product state (kg/pieces) and return DB column values."""
     sale_unit = state["sale_unit"]
     unit = stock_unit_for(sale_unit)
-    if state["billing_basis"] == BillingBasis.NET:
-        # BR-M04-5: NET needs a preparation with yield < 100%. Preparation options arrive
-        # with M10, so NET can't be satisfied yet.
+    if state["billing_basis"] == BillingBasis.NET and not _net_ready(product_id):
+        # BR-M04-5: a new product has no options yet, so it is created GROSS and switched
+        # to NET once a cleaning option with yield < 100% exists.
         raise NetRequiresPreparation()
     min_qty = _to_stock_units(state["min_qty"], unit, "min_qty")
     step = _to_stock_units(state["qty_step"], unit, "qty_step")
@@ -353,7 +371,7 @@ def update_product(ctx: TenantContext, actor: User, public_id: str, data: dict) 
     for field in (*LOCKED_FIELDS, *QTY_FIELDS, "approx_piece_weight_kg", "pack_net_weight_kg"):
         if field in data:
             state[field] = data[field]
-    for name, value in _resolve(_apply_defaults(state)).items():
+    for name, value in _resolve(_apply_defaults(state), product.id).items():
         setattr(product, name, value)
 
     product.size_grade, product.form = grade, form

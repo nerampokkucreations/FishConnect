@@ -513,7 +513,119 @@ Everything is scoped to the server-resolved tenant and stall; another stall's pr
 - Walk-in sales and online orders themselves (M11, M12). The ledger functions they will call (`ledger.issue`, `ledger.restore`, `reservations.*`) are in place and tested.
 - A scheduled job for `reservations.expire_due` (the function exists).
 
-## 14. Adding a module (next phases)
+## 14. Daily prices and cleaning options
+
+Prices are rupees with at most 2 decimals. Quantities are integers: grams in the product's billing basis, or whole pieces.
+
+### Daily prices (`/api/v1/stall/prices`)
+
+- **One price per product.** Each grade is its own product (`Ayala MEDIUM`, `Ayala LARGE`), so each grade has its own price. The price is per kg for weighed products (per kg of cleaned weight when the billing basis is NET), per piece or per pack otherwise. Every response says which, as `price_unit`: `PER_KG`, `PER_KG_NET`, `PER_PIECE` or `PER_PACK`.
+- **History.** Every change adds a `product_prices` row with the old and new price, the reason, who set it and when. MySQL triggers refuse UPDATE and DELETE on that table, and `products.current_price_id` points to the latest row. Setting the same price again adds nothing.
+- **Validation (backend).**
+  - A price must be above 0 and at most `PRICE_MAX` (₹10,000 by default); otherwise `PRICE_INVALID`.
+  - More than 2 decimals is refused with `VALIDATION_FAILED`.
+  - A change of more than `PRICE_CHANGE_CONFIRM_PCT` (50%) up or down returns `PRICE_CHANGE_CONFIRM_REQUIRED` (409, with old, new and %). Resend it with `confirm_large_change: true` and a `reason`.
+  - A batch is all-or-nothing.
+- **Publishing.** A price is published for today when today's confirmation exists, has not been withdrawn, and names the current price.
+  - `POST` with `publish: true` (the default) sets and publishes.
+  - `POST /publish` takes `products: [...]`, or `all_unchanged: true` for "confirm all unchanged".
+  - `POST /unpublish` takes it off line.
+  - Changing a price with `publish: false` takes the product off line until it is confirmed.
+  - Customers only see products published today. Walk-in staff can still sell at the current price, with the warning `PRICE_NOT_CONFIRMED_TODAY`.
+- **Order prices.**
+  - A change takes effect immediately for new estimates.
+  - Every estimate line returns a `snapshot`: the price row's id and every price and preparation term. The orders and walk-in modules will store it on the line, so existing orders keep their price; `prices.price_at()` finds the price at any moment.
+  - A checkout that sends `seen_unit_price` or `seen_charge_amount` gets `PRICE_CHANGED_DURING_CHECKOUT` (409, old → new) until the customer resends it with `acknowledge_price_change: true`.
+
+| Endpoint | Access |
+|---|---|
+| `GET` the price board: each product with yesterday's price, current price, status (`PUBLISHED`/`UNPUBLISHED`/`NO_PRICE`), on-hand, plus counts | `prices.update` or `catalog.manage` |
+| `POST` `{items: [{product, unit_price, reason, confirm_large_change}], publish}` | `prices.update` |
+| `POST /publish`, `POST /unpublish` | `prices.update` |
+| `GET /history?product=&date_from=&date_to=&limit=&offset=` | `prices.update` or `catalog.manage` |
+| `POST /estimate`, the counter estimate (channel WALKIN) | `prices.update` or `walkin.sell` |
+
+Public: `GET /api/v1/stalls/{slug}/prices` (published products with their online options) and `POST /api/v1/stalls/{slug}/estimate` (channel ONLINE). Both only work for live stalls.
+
+### Cleaning and cutting options
+
+- **Styles.** Whole fish, Cleaned, Descaled, Head removed, Curry cut, Fry cut and so on are master data. The super admin manages them (`/api/v1/admin/catalog/preparation-styles`); nothing is seeded in code. `GET /api/v1/catalog/preparation-styles` lists the active ones.
+  - Each style has a typical yield of 20–100%.
+  - Whole fish (`is_whole`) is always 100%.
+- **Per product** (`/api/v1/stall/products/{id}/preparations`):
+  - `PUT` replaces the option list (`catalog.manage`). Each option has:
+    - `style`
+    - `charge_type`: `NONE`, `PER_KG_GROSS`, `PER_PIECE` or `FLAT_PER_LINE`
+    - `charge_amount`
+    - `expected_yield_pct`, which defaults to the style's yield
+    - `is_default`
+    - `available_online` and `available_walkin`
+  - `PATCH /{style}` changes only the charge (`catalog.manage` or `prices.update`).
+  - Rules:
+    - Exactly one default; MySQL also refuses a second one.
+    - A per-kg charge needs a weighed product, and a per-piece charge needs pieces.
+    - Options are never deleted, only switched off.
+    - A retired style stays usable only by the options that already have it.
+    - Every change is audited.
+- **NET products.** A product can switch to the NET billing basis only once it has an active option with yield below 100%. That option can't be removed while the product is NET (`NET_REQUIRES_PREPARATION` / `PREPARATION_INVALID`).
+- **Custom instructions.** Each estimate line takes a `note` of up to 200 characters ("medium pieces, keep the head"). It is shown to staff and never changes the price.
+
+### How cleaning loss affects weight and price
+
+These rules live in `app/modules/pricing/billing.py`, as pure functions.
+
+- **Definitions.**
+  - Gross = the fish before cleaning.
+  - Net = what the customer takes home.
+  - Yield = net ÷ gross.
+  - Cleaning loss = gross − net.
+- **GROSS basis (default).** The customer pays for gross weight.
+  - "You receive" is an estimate: gross × expected yield.
+  - The actual yield never changes the bill (AC-M10-4).
+- **NET basis.** The customer pays for net weight.
+  - The stall reserves net ÷ expected yield of whole fish, so 0.5 kg at 55% reserves 0.909 kg (AC-M10-2).
+  - At weighing, both weights are required (`NET_WEIGHT_REQUIRED`), and net may not exceed gross (`NET_EXCEEDS_GROSS`).
+- **Charges and stock.**
+  - A per-kg cleaning charge is always on gross weight.
+  - Stock always goes down by gross weight.
+  - Cleaning loss is part of the customer's purchase, not stall wastage.
+- **Yield check.** An actual yield more than `YIELD_WARNING_POINTS` (15) points from the expected one must be confirmed, and is then kept as a warning.
+- **Estimated vs final.** These are separate values.
+  - An estimate gives the expected gross, net and amount.
+  - The final values come only from the weights entered at weighing.
+
+### No silent increase
+
+- **The estimate** returns `total_estimate` and `approved_max`:
+  - `approved_max` = round₹(weighed lines × (1 + tolerance) + fixed-price lines + delivery).
+  - The tolerance is `BILL_TOLERANCE_PCT` (10%), capped at `BILL_TOLERANCE_MAX_PCT` (15%).
+  - Fixed-price lines get no tolerance.
+- **The final bill** (`billing.settle`) is charged automatically only up to `approved_max`. Above it, the chargeable amount stays at `approved_max` until the stall chooses one of:
+  - `CAP`
+  - `ADJUST`
+  - `REQUEST_APPROVAL`
+  - `PHONE_APPROVAL`, the customer's recorded approval.
+
+Example: ₹240/kg with curry cut at ₹30/kg and a 65% yield, 1 kg ordered, ₹30 delivery. The estimate is ₹300, with a maximum of ₹327.
+
+| Actual weight | Total | Result |
+|---|---|---|
+| 1.060 kg | ₹316 | final |
+| 1.180 kg | ₹349 | needs a decision; ₹327 until the customer approves |
+
+### Tests
+
+- `tests/unit/test_pricing_units.py`: the SRS worked examples 1–4, AC-M10-1 to AC-M10-4, rounding, settlement and schemas.
+- `tests/integration/test_pricing.py`: styles, options, prices, publishing, history immutability, public prices and estimates, price-change acknowledgement, snapshots, permissions and tenant isolation.
+
+### Not yet included
+
+- Orders and walk-in sales themselves (M11, M12). They will store the estimate `snapshot` on each line and call `billing.finalize_line` / `billing.settle` at weighing.
+- The customer-approval flow for over-maximum bills.
+- Delivery fees in the estimate (`delivery_fee` is `null` until orders compute it from the address).
+- Per-stall price caps, and price alerts to customers.
+
+## 15. Adding a module (next phases)
 
 1. Create `app/modules/<name>/` with `__init__.py` (exporting `bp`), `routes.py`, `schemas.py`, `services.py` and `models.py`.
 2. Add `bp` to `V1_BLUEPRINTS` in `app/modules/__init__.py`.

@@ -10,8 +10,8 @@
 
 Deviations from the design document (see the migration docstring):
 * ``product_photos`` (up to 4) replaces ``products.image_media_id`` (SRS M04: photos ≤ 4).
-* ``current_price_id`` / ``current_unit_price`` arrive with daily prices (M09), and
-  ``product_preparations`` with preparation options (M10).
+* ``current_price_id`` / ``current_unit_price`` point at the latest ``product_prices`` row
+  (app.modules.pricing); preparation options are in ``product_preparations``.
 """
 
 from __future__ import annotations
@@ -155,6 +155,14 @@ class Product(db.Model):
         ),
         sa.Index("ix_products_stall_id_sort_order", "stall_id", "sort_order"),
         sa.ForeignKeyConstraint(["tenant_id", "stall_id"], ["stalls.tenant_id", "stalls.id"]),
+        # The current price must be one of this stall's price rows (products <-> prices is
+        # circular, so this key is added after both tables exist).
+        sa.ForeignKeyConstraint(
+            ["stall_id", "current_price_id"],
+            ["product_prices.stall_id", "product_prices.id"],
+            name="fk_products_current_price",
+            use_alter=True,
+        ),
         sa.CheckConstraint(f"sale_unit IN {_SALE_UNIT_SQL}", name="unit"),
         sa.CheckConstraint("billing_basis IN ('GROSS','NET')", name="basis"),
         sa.CheckConstraint("form IN ('FRESH','FROZEN','DRIED')", name="form"),
@@ -215,6 +223,8 @@ class Product(db.Model):
         sa.Boolean, nullable=False, default=False, server_default=sa.text("0")
     )
     low_stock_threshold_qty = sa.Column(IntId)
+    current_price_id = sa.Column(BigId)  # latest product_prices row (M09)
+    current_unit_price = sa.Column(sa.Numeric(12, 2))  # denormalised for fast listing
     sort_order = sa.Column(sa.SmallInteger, nullable=False, default=0, server_default="0")
     created_at = created_at_column()
     updated_at = updated_at_column()

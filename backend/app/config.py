@@ -100,6 +100,13 @@ class BaseConfig:
     RESUBMIT_COOLDOWN_DAYS = 7  # after a rejection
     PURCHASE_BACKDATE_DAYS = 30  # SRS M07: purchase date >= today - 30 days
 
+    # Daily pricing and billing (SRS M09, CR-28, CR-37, BR-M10-5)
+    PRICE_MAX = 10_000  # rupees per kg / piece / pack: sanity cap (M09 validation)
+    PRICE_CHANGE_CONFIRM_PCT = 50  # a bigger change needs a second confirmation
+    BILL_TOLERANCE_PCT = 10  # approved maximum = estimate + 10% on weighed lines
+    BILL_TOLERANCE_MAX_PCT = 15  # platform cap on the tolerance
+    YIELD_WARNING_POINTS = 15  # actual yield this far from expected needs a check
+
     # Rate limiting (Flask-Limiter). memory:// is per process: use Redis with >1 worker.
     RATELIMIT_ENABLED = True
     RATELIMIT_STORAGE_URI = "memory://"
